@@ -75,7 +75,7 @@ describe('índice de liquidaciones y ficha de tarifa', () => {
       id: open,
       status: 'open',
       deadline: '2026-04-15',
-      totals: { units: '0.000', amount: '0.00', liters: null },
+      totals: { units: '0.000', amount: '0.00', liters: '0.000' },
     });
 
     const detail = await json('/v1/intercompany/settlements?period=2026-05');

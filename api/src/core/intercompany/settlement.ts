@@ -14,7 +14,7 @@ import { businessDate } from '../time';
 import { addCivilDays, inclusiveOverlap, monthPeriod, settlementWatcher, type MonthPeriod, type WatcherStatus } from './calendar';
 import { defaultPair, type EntityPair, type LegalEntityRow } from './entities';
 import { listPoToCvpoTransfers } from './movements';
-import { asDecimal, dateText, euros, price6, qty3, uuidText } from './numbers';
+import { asDecimal, dateText, euros, isUuid, price6, qty3, uuidText } from './numbers';
 import { priceTransfers, readTaxCodes, type MissingLot, type MissingTariff, type PricedLine } from './priceLines';
 
 export interface SettlementLineView {
@@ -38,6 +38,8 @@ export interface SettlementLineView {
   document_number: string | null;
   amount: string;
   liters: string | null;
+  excluded: boolean;
+  exclusion_reason: string | null;
 }
 
 export interface InvoiceLineView {
@@ -116,7 +118,7 @@ export interface SettlementView {
   watcher_message: string;
   tariff_id: string | null;
   lines: SettlementLineView[];
-  totals: { units: string; liters: string | null; amount: string };
+  totals: { units: string; liters: string | null; amount: string; tax: string; total: string };
   blockers: BlockerView[];
   invoice: InvoiceView | null;
 }
@@ -144,29 +146,38 @@ export interface SettlementIndexItem {
   status: string;
   seller_entity_id: string;
   buyer_entity_id: string;
-  totals: { units: string; liters: string | null; amount: string };
+  totals: { units: string; liters: string | null; amount: string; tax: string; total: string };
   deadline: string;
 }
 
-export async function listSettlementIndex(tx: Tx): Promise<{ items: SettlementIndexItem[] }> {
+export async function listSettlementIndex(tx: Tx, today = businessDate(new Date())): Promise<{ items: SettlementIndexItem[] }> {
   const rows = await tx.read<Record<string, unknown>>(`
     SELECT s.id, s.status, s.period_start, s.seller_entity_id, s.buyer_entity_id,
-           coalesce(sum(l.quantity), 0) AS units,
-           coalesce(sum(round(l.quantity * l.unit_price, 2)), 0) AS amount,
-           sum(l.quantity * f.nominal_volume_ml) AS volume_ml
+           coalesce(sum(CASE WHEN coalesce(l.excluded, FALSE) THEN 0 ELSE l.quantity END), 0) AS units,
+           coalesce(sum(CASE WHEN coalesce(l.excluded, FALSE) THEN 0 ELSE round(l.quantity * l.unit_price, 2) END), 0) AS amount,
+           sum(CASE WHEN coalesce(l.excluded, FALSE) THEN NULL ELSE l.quantity * f.nominal_volume_ml END) AS volume_ml,
+           max(i.subtotal) AS invoice_subtotal,
+           max(i.tax_total) AS tax_total,
+           max(i.surcharge_total) AS surcharge_total
     FROM billing.intercompany_settlement s
     LEFT JOIN billing.intercompany_settlement_line l ON l.settlement_id = s.id
     LEFT JOIN catalog.product p ON p.id = l.product_id
     LEFT JOIN catalog.format f ON f.id = p.format_id
+    LEFT JOIN billing.invoice i ON i.intercompany_settlement_id = s.id
     GROUP BY s.id, s.status, s.period_start, s.seller_entity_id, s.buyer_entity_id
     ORDER BY s.period_start DESC, s.id DESC
   `);
-  return {
+  const result = {
     items: rows.flatMap((row) => {
       const start = dateTextSafe(row.period_start);
       const id = uuidText(String(row.id ?? ''));
       if (!start || !id) return [];
       const period = monthPeriod(start.slice(0, 7));
+      const amount = money.fromString(String(row.amount ?? '0'));
+      const invoiceBase = row.invoice_subtotal == null ? null : money.fromString(String(row.invoice_subtotal));
+      const tax = row.tax_total == null ? money.fromString('0') : money.fromString(String(row.tax_total));
+      const surcharge = row.surcharge_total == null ? money.fromString('0') : money.fromString(String(row.surcharge_total));
+      const total = invoiceBase == null ? amount : money.add(money.add(invoiceBase, tax), surcharge);
       return [{
         id,
         period: period.period,
@@ -178,12 +189,20 @@ export async function listSettlementIndex(tx: Tx): Promise<{ items: SettlementIn
           liters: row.volume_ml == null
             ? null
             : money.fromString(String(row.volume_ml)).div(1000).toDecimalPlaces(3).toFixed(3),
-          amount: euros(money.fromString(String(row.amount ?? '0'))),
+          amount: euros(amount),
+          tax: euros(tax),
+          total: euros(total),
         },
         deadline: period.issueDeadline,
       }];
     }),
   };
+  for (const item of result.items) {
+    if (item.status !== 'open') continue;
+    const live = await readSettlement(tx, item.period, today);
+    item.totals = live.totals;
+  }
+  return result;
 }
 
 function dateTextSafe(value: unknown): string | null {
@@ -246,26 +265,38 @@ export async function closeSettlement(tx: Tx, input: CloseInput): Promise<Settle
     periodStart: period.periodStart,
     periodEnd: period.periodEnd,
   });
-  if (transfers.length === 0) {
-    const id = existing?.id ?? newId();
-    writeClosedHeader(tx, id, pair, period, null, input, existing !== null);
-    return shellView(pair, period, input.today, id, 'closed', null, [], [], null);
-  }
   const priced = await priceTransfers(tx, pair, transfers);
-  assertPriced(priced, input.belowCostAcknowledged === true);
+  const exclusions = existing ? await loadExclusions(tx, existing.id) : new Map<string, string>();
+  const marked = applyExclusions(priced.lines, exclusions);
+  const active = marked.filter((line) => !line.excluded);
+  // Missing tariff still blocks, including when every priced line was excluded.
+  assertPriced({ ...priced, lines: active }, input.belowCostAcknowledged === true);
+  const settlementId = existing?.id ?? newId();
+  if (active.length === 0) {
+    // Issue writes provisional lines. Drop them even when the month nets to nothing,
+    // or a cancelled note that was not cleaned up would stay frozen.
+    if (existing) deleteSettlementLines(tx, settlementId);
+    writeClosedHeader(tx, settlementId, pair, period, null, input, existing !== null);
+    if (marked.length > 0) writeSettlementLines(tx, settlementId, marked, marked.map(() => newId()));
+    return shellView(pair, period, input.today, settlementId, 'closed', null, lineViews(marked), [], null, 0, zeroMoney());
+  }
   const customer = await requireCustomer(tx, pair.buyer);
   const seriesId = await requireSeries(tx, pair.seller.id, period.year);
-  const tariffId = sharedTariff(priced.lines);
-  const settlementId = existing?.id ?? newId();
+  const tariffId = sharedTariff(active);
   const invoiceId = newId();
-  const lineIds = priced.lines.map(() => newId());
-  const built = buildInvoice(priced.lines, period, pair.seller, customer.paymentTermsDays);
+  const lineIds = marked.map(() => newId());
+  const built = buildInvoice(active, period, pair.seller, customer.paymentTermsDays);
+  // The unique key (source_table, source_id) already holds the provisional lines
+  // written when the delivery note was issued. Inserting them again is a database
+  // error without a WC code, which the API surfaces as WC_INTERNAL and rolls back.
+  if (existing) deleteSettlementLines(tx, settlementId);
   writeClosedHeader(tx, settlementId, pair, period, tariffId, input, existing !== null);
   writeInvoiceHeader(tx, invoiceId, settlementId, pair.seller, customer.id, seriesId, period, built, input);
-  writeSettlementLines(tx, settlementId, priced.lines, lineIds);
+  writeSettlementLines(tx, settlementId, marked, lineIds);
   // Invoice lines are inserted when the draft is sent for approval. DuckDB cannot
   // update an invoice once those lines reference it, even in the same transaction.
-  return shellView(pair, period, input.today, settlementId, 'closed', tariffId, lineViews(priced.lines, lineIds), [], {
+  // Close never issues the invoice and never sends it to Verifactu.
+  return shellView(pair, period, input.today, settlementId, 'closed', tariffId, lineViews(marked, lineIds), [], {
     id: invoiceId,
     status: 'draft',
     series_id: seriesId,
@@ -287,7 +318,7 @@ export async function closeSettlement(tx: Tx, input: CloseInput): Promise<Settle
       amount: euros(due.amount),
       assumed_issue_date: period.issueDeadline,
     })),
-  });
+  }, active.length);
 }
 
 export async function closeSettlementById(
@@ -423,6 +454,8 @@ async function preview(
   period: MonthPeriod,
   today: string,
   id: string | null,
+  // Writes are buffered until commit, so a read in the same call cannot see an exclusion just inserted.
+  exclusionOverride?: ReadonlyMap<string, string>,
 ): Promise<SettlementView> {
   const transfers = await listPoToCvpoTransfers(tx, {
     sellerEntityId: pair.seller.id,
@@ -431,9 +464,138 @@ async function preview(
     periodEnd: period.periodEnd,
   });
   const priced = await priceTransfers(tx, pair, transfers);
-  const blockers = blockersOf(priced.missingTariff, priced.missingLot, priced.lines, false);
-  const lines = lineViews(priced.lines);
-  return shellView(pair, period, today, id, 'open', null, lines, blockers, null, transfers.length);
+  const exclusions = exclusionOverride ?? (id ? await loadExclusions(tx, id) : new Map<string, string>());
+  const marked = applyExclusions(priced.lines, exclusions);
+  const active = marked.filter((line) => !line.excluded);
+  const blockers = blockersOf(priced.missingTariff, priced.missingLot, active, false);
+  const lines = lineViews(marked);
+  return shellView(
+    pair,
+    period,
+    today,
+    id,
+    'open',
+    null,
+    lines,
+    blockers,
+    null,
+    transfers.length,
+    taxOf(active, period, pair.seller),
+  );
+}
+
+type MarkedLine = PricedLine & { excluded: boolean; exclusionReason: string | null };
+
+export interface ExclusionChange {
+  sourceTable: string;
+  sourceId: string;
+}
+
+export async function setSettlementExclusions(
+  tx: Tx,
+  settlementId: string,
+  input: {
+    lines: readonly ExclusionChange[];
+    reason: string;
+    restore: boolean;
+    actorId: string;
+    now: Date;
+    today: string;
+  },
+): Promise<SettlementView> {
+  assertToday(input.today);
+  const pair = await defaultPair(tx);
+  const stored = await requireStored(tx, settlementId, pair);
+  if (stored.status !== 'open') {
+    throw domainError('WC_VALIDATION', { status: 'La liquidación ya está cerrada' });
+  }
+  if (input.lines.length === 0) {
+    throw domainError('WC_VALIDATION', { lines: 'Elige al menos una línea' });
+  }
+  const reason = input.reason.trim();
+  if (!input.restore && (reason.length < 3 || reason.length > 200)) {
+    throw domainError('WC_VALIDATION', { reason: 'Indica el motivo (3 a 200 caracteres)' });
+  }
+  const period = monthPeriod(periodKey(stored.periodStart));
+  const current = await preview(tx, pair, period, input.today, stored.id);
+  const exclusions = await loadExclusions(tx, stored.id);
+  for (const line of input.lines) {
+    if (line.sourceTable !== 'sales.delivery_note_line' && line.sourceTable !== 'inventory.stock_move') {
+      throw domainError('WC_VALIDATION', { source_table: 'Origen no válido' });
+    }
+    if (!isUuid(line.sourceId)) throw domainError('WC_VALIDATION', { source_id: 'Identificador no válido' });
+    const sourceId = uuidText(line.sourceId);
+    const match = current.lines.some((row) => row.source_table === line.sourceTable && row.source_id === sourceId);
+    if (!match) throw domainError('WC_VALIDATION', { source_id: 'La línea no está en este mes' });
+    if (input.restore) exclusions.delete(`${line.sourceTable}|${sourceId}`);
+    else exclusions.set(`${line.sourceTable}|${sourceId}`, reason);
+    tx.write(sql`
+      DELETE FROM billing.intercompany_settlement_exclusion
+      WHERE settlement_id = CAST(${stored.id} AS UUID)
+        AND source_table = ${line.sourceTable}
+        AND source_id = CAST(${sourceId} AS UUID)
+    `);
+    if (input.restore) continue;
+    tx.write(sql`
+      INSERT INTO billing.intercompany_settlement_exclusion (
+        settlement_id, source_table, source_id, reason, created_by, created_at
+      ) VALUES (
+        CAST(${stored.id} AS UUID),
+        ${line.sourceTable},
+        CAST(${sourceId} AS UUID),
+        ${reason},
+        ${input.actorId},
+        ${input.now}
+      )
+    `);
+    tx.audit({
+      table: 'billing.intercompany_settlement_exclusion',
+      rowId: sourceId,
+      action: 'INSERT',
+      before: null,
+      after: { settlement_id: stored.id, source_table: line.sourceTable, source_id: sourceId, reason },
+    });
+  }
+  return preview(tx, pair, period, input.today, stored.id, exclusions);
+}
+
+function applyExclusions(lines: readonly PricedLine[], exclusions: ReadonlyMap<string, string>): MarkedLine[] {
+  return lines.map((line) => {
+    const reason = exclusions.get(`${line.sourceTable}|${line.sourceId}`) ?? null;
+    return { ...line, excluded: reason !== null, exclusionReason: reason };
+  });
+}
+
+async function loadExclusions(tx: Tx, settlementId: string): Promise<Map<string, string>> {
+  const rows = await tx.read<{ source_table: string; source_id: string; reason: string }>(sql`
+    SELECT source_table, source_id, reason
+    FROM billing.intercompany_settlement_exclusion
+    WHERE settlement_id = CAST(${settlementId} AS UUID)
+  `);
+  const map = new Map<string, string>();
+  for (const row of rows) map.set(`${row.source_table}|${uuidText(row.source_id)}`, String(row.reason));
+  return map;
+}
+
+function deleteSettlementLines(tx: Tx, settlementId: string): void {
+  tx.write(sql`
+    DELETE FROM billing.intercompany_settlement_line
+    WHERE settlement_id = CAST(${settlementId} AS UUID)
+  `);
+}
+
+function taxOf(
+  lines: readonly PricedLine[],
+  period: MonthPeriod,
+  seller: LegalEntityRow,
+): { tax: string; total: string } {
+  if (lines.length === 0) return zeroMoney();
+  const built = buildInvoice(lines, period, seller, 30);
+  return { tax: euros(built.computed.taxTotal), total: euros(built.computed.importeTotal) };
+}
+
+function zeroMoney(): { tax: string; total: string } {
+  return { tax: '0.00', total: '0.00' };
 }
 
 function writeClosedHeader(
@@ -701,7 +863,7 @@ function writeInvoiceHeader(
 function writeSettlementLines(
   tx: Tx,
   settlementId: string,
-  lines: readonly PricedLine[],
+  lines: readonly MarkedLine[],
   ids: readonly string[],
 ): void {
   lines.forEach((line, index) => {
@@ -710,7 +872,8 @@ function writeSettlementLines(
     tx.write(sql`
       INSERT INTO billing.intercompany_settlement_line (
         id, settlement_id, source_table, source_id, product_id, lot_id, quantity,
-        base_unit_price, discount_pct, unit_price, unit_cost, below_cost, occurred_at
+        base_unit_price, discount_pct, unit_price, unit_cost, below_cost, occurred_at,
+        excluded, exclusion_reason
       ) VALUES (
         CAST(${id} AS UUID),
         CAST(${settlementId} AS UUID),
@@ -724,7 +887,9 @@ function writeSettlementLines(
         ${line.unitPrice},
         ${line.unitCost},
         ${line.belowCost},
-        ${new Date(line.occurredAt)}
+        ${new Date(line.occurredAt)},
+        ${line.excluded},
+        ${line.exclusionReason}
       )
     `);
     tx.audit({
@@ -820,11 +985,13 @@ async function loadFrozen(
     nominal_volume_ml: number | null;
     unit: string;
     default_tax_code: string | null;
+    excluded: boolean | null;
+    exclusion_reason: string | null;
   }>(sql`
     SELECT l.id, l.source_table, l.source_id, l.product_id, p.name, p.sku, p.unit, p.default_tax_code,
            l.lot_id, lot.code AS lot_code,
            l.quantity, l.base_unit_price, l.discount_pct, l.unit_price, l.unit_cost, l.below_cost, l.occurred_at,
-           f.nominal_volume_ml
+           f.nominal_volume_ml, l.excluded, l.exclusion_reason
     FROM billing.intercompany_settlement_line l
     JOIN catalog.product p ON p.id = l.product_id
     LEFT JOIN catalog.format f ON f.id = p.format_id
@@ -859,11 +1026,14 @@ async function loadFrozen(
       document_number: numbers.get(uuidText(row.source_id)) ?? null,
       amount: euros(money.round2(money.mul(quantity, unitPrice))),
       liters: ml == null ? null : qty3(money.mul(quantity, money.mul(money.fromString(String(ml)), money.fromString('0.001')))),
+      excluded: row.excluded === true || Number(row.excluded) === 1,
+      exclusion_reason: row.exclusion_reason,
     };
   });
+  const billableRows = rows.filter((row) => row.excluded !== true);
   let invoice = await loadInvoiceView(tx, stored.id, pair.seller.incomeTax, period);
-  if (invoice && invoice.lines.length === 0 && rows.length > 0) {
-    invoice = { ...invoice, ...(await draftFromStored(tx, rows, period, pair.seller)) };
+  if (invoice && invoice.lines.length === 0 && billableRows.length > 0) {
+    invoice = { ...invoice, ...(await draftFromStored(tx, billableRows, period, pair.seller)) };
   }
   return shellView(
     pair,
@@ -1278,7 +1448,7 @@ function blockersOf(
   return blockers;
 }
 
-function lineViews(lines: readonly PricedLine[], ids?: readonly string[]): SettlementLineView[] {
+function lineViews(lines: readonly MarkedLine[], ids?: readonly string[]): SettlementLineView[] {
   return lines.map((line, index) => ({
     id: ids?.[index] ?? line.sourceId,
     source_table: line.sourceTable,
@@ -1302,6 +1472,8 @@ function lineViews(lines: readonly PricedLine[], ids?: readonly string[]): Settl
     liters: line.nominalVolumeMl == null
       ? null
       : qty3(money.mul(line.quantity, money.mul(money.fromString(String(line.nominalVolumeMl)), money.fromString('0.001')))),
+    excluded: line.excluded,
+    exclusion_reason: line.exclusionReason,
   }));
 }
 
@@ -1315,8 +1487,10 @@ function shellView(
   lines: SettlementLineView[],
   blockers: BlockerView[],
   invoice: InvoiceView | null,
-  activityCount = lines.length,
+  activityCount = lines.filter((line) => !line.excluded).length,
+  moneyTotals?: { tax: string; total: string },
 ): SettlementView {
+  const billable = lines.filter((line) => !line.excluded);
   const watcher = settlementWatcher({
     period,
     lineCount: activityCount,
@@ -1324,6 +1498,7 @@ function shellView(
     closed: status === 'closed' || status === 'invoiced',
     today,
   });
+  const amount = euros(billable.reduce((sum, line) => money.add(sum, money.fromString(line.amount)), money.fromString('0')));
   return {
     id,
     seller_entity_id: pair.seller.id,
@@ -1341,9 +1516,11 @@ function shellView(
     tariff_id: tariffId,
     lines,
     totals: {
-      units: qty3(lines.reduce((sum, line) => money.add(sum, money.fromString(line.quantity)), money.fromString('0'))),
-      liters: litersOf(lines),
-      amount: euros(lines.reduce((sum, line) => money.add(sum, money.fromString(line.amount)), money.fromString('0'))),
+      units: qty3(billable.reduce((sum, line) => money.add(sum, money.fromString(line.quantity)), money.fromString('0'))),
+      liters: litersOf(billable),
+      amount,
+      tax: invoice?.tax_total ?? moneyTotals?.tax ?? '0.00',
+      total: invoice?.importe_total ?? moneyTotals?.total ?? amount,
     },
     blockers,
     invoice,

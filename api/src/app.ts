@@ -123,6 +123,7 @@ import {
   postActivateTariff,
   postClosePeriod,
   postCloseSettlement,
+  postExclusions,
   postInvoiceRequest,
   postRetireTariff,
   postSettlement,
@@ -812,6 +813,9 @@ export function createApp(deps: AppDeps) {
       beforeHandle: requirePermission(guardDeps, 'billing.write'),
     })
     .post('/v1/intercompany/settlements/:id/close', ({ request, params }) => postCloseSettlement(deps.writer, request, params.id), {
+      beforeHandle: requirePermission(guardDeps, 'billing.write'),
+    })
+    .post('/v1/intercompany/settlements/:id/exclusions', ({ request, params }) => postExclusions(deps.writer, request, params.id), {
       beforeHandle: requirePermission(guardDeps, 'billing.write'),
     })
     .post('/v1/intercompany/settlements/:id/invoice-request', ({ request, params }) => postInvoiceRequest(deps.writer, request, params.id), {

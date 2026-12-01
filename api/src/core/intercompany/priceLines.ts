@@ -60,6 +60,9 @@ export async function priceTransfers(
   const prices = await loadBasePrices(tx, tariffs);
   const costs = await loadCosts(tx, productIds);
   const taxCodes = await readTaxCodes(tx, [...products.values()].map((product) => product.taxCode));
+  const customerPrices = await loadCustomerPrices(tx, transfers
+    .filter((row) => row.sourceTable === 'sales.delivery_note_line')
+    .map((row) => row.sourceId));
   const lines: PricedLine[] = [];
   const missingTariff: MissingTariff[] = [];
   const missingLot: MissingLot[] = [];
@@ -85,7 +88,16 @@ export async function priceTransfers(
       continue;
     }
     const discount = money.fromString(tariff.discountPct);
-    const unitPrice = intercompanyUnitPrice(base.unitPrice, discount);
+    const quoted = intercompanyUnitPrice(base.unitPrice, discount);
+    const customer = customerPrices.get(transfer.sourceId);
+    // A gift on the customer delivery note (price 0, obsequio/cortesía) stays at 0.
+    // Any other customer price, including a tasting, keeps the intercompany tariff.
+    const courtesy = customer != null && customer.net.isZero();
+    const unitPrice = courtesy ? money.fromString('0') : quoted;
+    const label = courtesy ? customer?.label ?? null : null;
+    const productName = label && !foldName(product.name).includes(foldName(label))
+      ? `${product.name} ${label}`
+      : product.name;
     const cost = selectCost(costs, product.id, transfer.occurredOn);
     const tax = taxCodes.get(product.taxCode) ?? taxCodes.get('IVA21');
     if (!tax) throw domainError('WC_VALIDATION', { tax_code: 'Código de impuesto desconocido' });
@@ -93,7 +105,7 @@ export async function priceTransfers(
       sourceTable: transfer.sourceTable,
       sourceId: transfer.sourceId,
       productId: product.id,
-      productName: product.name,
+      productName,
       sku: product.sku,
       unit: product.unit,
       requiresLot: product.requiresLot,
@@ -105,7 +117,7 @@ export async function priceTransfers(
       discountPct: discount,
       unitPrice,
       unitCost: cost,
-      belowCost: cost !== null && unitPrice.lt(cost),
+      belowCost: !courtesy && cost !== null && unitPrice.lt(cost),
       costUnknown: cost === null,
       occurredAt: transfer.occurredAt,
       occurredOn: transfer.occurredOn,
@@ -245,6 +257,50 @@ async function loadCosts(tx: Tx, productIds: readonly string[]): Promise<CostRow
     validFrom: dateText(row.valid_from),
     unitCost: asDecimal(row.unit_cost),
   }));
+}
+
+interface CustomerPrice {
+  net: Decimal;
+  label: string | null;
+}
+
+async function loadCustomerPrices(tx: Tx, lineIds: readonly string[]): Promise<Map<string, CustomerPrice>> {
+  const unique = [...new Set(lineIds)];
+  if (unique.length === 0) return new Map();
+  const rows = await tx.read<{
+    id: string;
+    unit_price: string | null;
+    discount_pct: string | null;
+    description: string;
+  }>(`
+    SELECT id, unit_price, discount_pct, description
+    FROM sales.delivery_note_line
+    WHERE ${uuidIn('id', unique)}
+  `);
+  const map = new Map<string, CustomerPrice>();
+  for (const row of rows) {
+    if (row.unit_price == null) continue;
+    const unit = asDecimal(row.unit_price);
+    const discount = asDecimal(row.discount_pct ?? '0');
+    const factor = money.sub(money.fromString('1'), money.mul(discount, money.fromString('0.01')));
+    map.set(uuidText(row.id), {
+      net: money.mul(unit, factor),
+      label: courtesyLabel(row.description),
+    });
+  }
+  return map;
+}
+
+function courtesyLabel(description: string): string | null {
+  const folded = foldName(description);
+  if (folded.includes('obsequio')) return 'obsequio';
+  if (folded.includes('cortesia')) return 'cortesía';
+  if (folded.includes('regalo')) return 'regalo';
+  return null;
+}
+
+function foldName(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
 function selectCost(rows: readonly CostRow[], productId: string, day: string): Decimal | null {

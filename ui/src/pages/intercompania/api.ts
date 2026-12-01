@@ -46,3 +46,14 @@ export function closePeriod(period: string, belowCostAcknowledged = false): Prom
 export function requestInvoice(id: string): Promise<Settlement> {
   return api(`/v1/intercompany/settlements/${id}/invoice-request`, { method: 'POST', body: '{}' })
 }
+
+export function openSettlement(period: string): Promise<Settlement> {
+  return api('/v1/intercompany/settlements', { method: 'POST', body: JSON.stringify({ period }) })
+}
+
+export function excludeLines(
+  id: string,
+  body: { reason?: string; restore?: boolean; lines: { source_table: string; source_id: string }[] },
+): Promise<Settlement> {
+  return api(`/v1/intercompany/settlements/${id}/exclusions`, { method: 'POST', body: JSON.stringify(body) })
+}
