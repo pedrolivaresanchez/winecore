@@ -74,6 +74,8 @@ export type SettlementLine = {
   document_number: string | null
   amount: string
   liters: string | null
+  excluded: boolean
+  exclusion_reason: string | null
 }
 
 export type InvoiceLine = {
@@ -148,7 +150,7 @@ export type Settlement = {
   watcher_message: string
   tariff_id: string | null
   lines: SettlementLine[]
-  totals: { units: string; liters: string | null; amount: string }
+  totals: { units: string; liters: string | null; amount: string; tax: string; total: string }
   blockers: Blocker[]
   invoice: Invoice | null
 }
@@ -385,7 +387,7 @@ export type SettlementIndexItem = {
   status: string
   seller_entity_id: string
   buyer_entity_id: string
-  totals: { units: string; liters: string | null; amount: string }
+  totals: { units: string; liters: string | null; amount: string; tax: string; total: string }
   deadline: string
 }
 
@@ -393,7 +395,7 @@ export type SettlementRow = {
   id: string
   period: string
   status: SettlementStatus
-  totals: { units: string; liters: string | null; amount: string }
+  totals: { units: string; liters: string | null; amount: string; tax: string; total: string }
   issue_deadline: string
   watcher_status: WatcherStatus
 }

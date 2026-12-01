@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useChromeTitle } from '@/app/shell/shell-context'
 import { ErrorState } from '@/components/ErrorState'
+import { Field } from '@/components/Field'
 import { NoPermission } from '@/components/NoPermission'
 import { useApi } from '@/hooks/use-api'
 import { copy, fill } from '@/i18n'
@@ -9,7 +10,7 @@ import { ApiError } from '@/lib/api'
 import { formatPercent } from '@/lib/format'
 import { allows } from '@/lib/permissions'
 import type { Me } from '@/lib/types'
-import { closePeriod, requestInvoice } from '@/pages/intercompania/api'
+import { closePeriod, excludeLines, openSettlement, requestInvoice } from '@/pages/intercompania/api'
 import { Fact, RecordBar, RecordTabs } from '@/pages/intercompania/frame'
 import {
   blockerText,
@@ -51,6 +52,7 @@ import {
   MenuChip,
   MenuItem,
   StatusChip,
+  Textarea,
   useMenuOpen,
   useToast,
   type GridColumn,
@@ -120,6 +122,9 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
   const [busy, setBusy] = useState(false)
   const [belowOpen, setBelowOpen] = useState(false)
   const [askOpen, setAskOpen] = useState(false)
+  const [excludeOpen, setExcludeOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [reasonError, setReasonError] = useState('')
   const [hidden, setHidden] = useState<Set<LineColumn>>(new Set(HIDDEN_LINES))
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [widths, setWidths] = useState<Record<string, number>>(() =>
@@ -131,8 +136,9 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
 
   const hard = view.blockers.filter((blocker) => blocker.code !== 'WC_IC_BELOW_COST')
   const below = view.blockers.filter((blocker) => blocker.code === 'WC_IC_BELOW_COST')
-  const discount = sharedDiscount(view.lines)
-  const cost = costTotal(view.lines)
+  const billable = view.lines.filter((line) => !line.excluded)
+  const discount = sharedDiscount(billable)
+  const cost = costTotal(billable)
   const margin = cost == null ? null : Number(view.totals.amount) - cost
   const urgent = view.watcher_status === 'overdue' || view.watcher_status === 'pending_issue'
 
@@ -141,7 +147,12 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
       {
         id: 'product',
         header: LINE_LABEL.product,
-        cell: (row) => row.product_name,
+        cell: (row) => (
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={row.excluded ? 'truncate text-text-tertiary' : 'truncate'}>{row.product_name}</span>
+            {row.excluded ? <Badge tone="neutral">{copy.intercompany.excluded}</Badge> : null}
+          </span>
+        ),
       },
       { id: 'date', header: LINE_LABEL.date, cell: (row) => formatCivil(row.occurred_on) },
       { id: 'lot', header: LINE_LABEL.lot, cell: (row) => row.lot_code ?? '—' },
@@ -194,8 +205,43 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
     }
   }
 
+  const pickedLines = view.lines.filter((line) => picked.has(lineKey(line)))
+  const restoring = pickedLines.length > 0 && pickedLines.every((line) => line.excluded)
   const showClose = canWrite && view.status === 'open' && hard.length === 0
   const showAsk = canWrite && view.invoice?.status === 'draft' && view.id != null
+  const showExclude = canWrite && view.status === 'open' && pickedLines.length > 0
+
+  async function exclude(restore: boolean) {
+    const text = reason.trim()
+    if (!restore && text.length < 3) {
+      setReasonError('Indica el motivo')
+      return
+    }
+    setBusy(true)
+    try {
+      let id = view.id
+      if (!id) {
+        const opened = await openSettlement(view.period)
+        id = opened.id
+      }
+      if (!id) return
+      const next = await excludeLines(id, {
+        restore,
+        ...(restore ? {} : { reason: text }),
+        lines: pickedLines.map((line) => ({ source_table: line.source_table, source_id: line.source_id })),
+      })
+      onChange(next)
+      setPicked(new Set())
+      setExcludeOpen(false)
+      setReason('')
+      setReasonError('')
+      toast(restore ? copy.intercompany.includeToast : copy.intercompany.excludeToast)
+    } catch (error: unknown) {
+      toast(error instanceof ApiError ? error.message : copy.api.generic, { tone: 'danger' })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div data-screen="intercompania-ficha" data-tab={tab} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -204,6 +250,25 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
         backLabel={copy.intercompany.backSettlements}
         actions={
           <>
+            {showExclude ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={busy}
+                onClick={() => {
+                  if (restoring) {
+                    void exclude(true)
+                    return
+                  }
+                  setReason('')
+                  setReasonError('')
+                  setExcludeOpen(true)
+                }}
+              >
+                {restoring ? copy.intercompany.include : copy.intercompany.exclude}
+              </Button>
+            ) : null}
             {showClose ? (
               <Button
                 type="button"
@@ -245,7 +310,7 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
               detail={fill(copy.intercompany.formula, { discount: discountLabel(discount) })}
             >{`−${discountLabel(discount)}`}</StatusChip>
           ) : null}
-          {view.lines.some((line) => line.below_cost) ? <Badge tone="warning">{copy.intercompany.belowCost}</Badge> : null}
+          {billable.some((line) => line.below_cost) ? <Badge tone="warning">{copy.intercompany.belowCost}</Badge> : null}
         </div>
         {urgent ? (
           <Alert tone={view.watcher_status === 'overdue' ? 'danger' : 'warning'}>
@@ -273,8 +338,10 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
         ) : null}
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border-subtle bg-border-subtle sm:grid-cols-4">
           <Stat label={copy.intercompany.units} value={formatQty(view.totals.units)} />
+          <Stat label={copy.intercompany.subtotal} value={formatAmount(view.totals.amount)} />
+          <Stat label={copy.intercompany.tax} value={formatAmount(view.totals.tax)} />
+          <Stat label={copy.intercompany.total} value={formatAmount(view.totals.total)} />
           <Stat label={copy.intercompany.liters} value={litersLabel(view.totals.liters)} />
-          <Stat label={copy.intercompany.amount} value={formatAmount(view.totals.amount)} />
           <Stat label={copy.intercompany.cost} value={cost == null ? '—' : formatAmount(cost)} />
           {margin != null ? <Stat label={copy.intercompany.margin} value={formatAmount(margin)} /> : null}
         </div>
@@ -325,7 +392,7 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
         <DataGrid
           columns={columns}
           rows={view.lines}
-          rowKey={(row) => `${row.source_table}:${row.id}:${row.occurred_on}`}
+          rowKey={lineKey}
           labels={GRID_LABELS}
           widths={widths}
           onResize={(id, width) => setWidths((current) => ({ ...current, [id]: width }))}
@@ -348,6 +415,41 @@ function Loaded({ me, view, onChange }: { me: Me; view: Settlement; onChange: (n
           </div>
         </div>
       )}
+
+      <Dialog open={excludeOpen} onClose={() => setExcludeOpen(false)} labelledBy="excluir-linea" size="sm">
+        <DialogHeader titleId="excluir-linea" title={copy.intercompany.excludeTitle} onClose={() => setExcludeOpen(false)} />
+        <DialogBody>
+          <form
+            id="excluir-form"
+            data-screen="intercompania-excluir"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void exclude(false)
+            }}
+          >
+            <Field id="motivo-exclusion" label={copy.intercompany.excludeReason} error={reasonError}>
+              <Textarea
+                id="motivo-exclusion"
+                value={reason}
+                invalid={Boolean(reasonError)}
+                aria-describedby={reasonError ? 'motivo-exclusion-error' : undefined}
+                onChange={(event) => {
+                  setReason(event.target.value)
+                  if (reasonError) setReasonError('')
+                }}
+              />
+            </Field>
+          </form>
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setExcludeOpen(false)} disabled={busy}>
+            {copy.intercompany.cancel}
+          </Button>
+          <Button type="submit" form="excluir-form" variant="primary" size="sm" loading={busy}>
+            {copy.intercompany.exclude}
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       <Dialog open={belowOpen} onClose={() => setBelowOpen(false)} labelledBy="bajo-coste" size="sm">
         <DialogHeader titleId="bajo-coste" title={copy.intercompany.closeBelowTitle} onClose={() => setBelowOpen(false)} />
@@ -413,10 +515,15 @@ function InvoicePanel({ view }: { view: Settlement }) {
     )
   }
   if (!view.invoice) {
-    const groups = rollup(view.lines)
+    const groups = rollup(view.lines.filter((line) => !line.excluded))
     return (
       <>
         <p className="text-label text-text-secondary">{copy.intercompany.noInvoiceHint}</p>
+        <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface">
+          <Fact label={copy.intercompany.subtotal} value={formatAmount(view.totals.amount)} />
+          <Fact label={copy.intercompany.tax} value={formatAmount(view.totals.tax)} />
+          <Fact label={copy.intercompany.total} value={formatAmount(view.totals.total)} />
+        </section>
         <section className="overflow-hidden rounded-2xl border border-border-subtle">
           <h2 className="border-b border-border-subtle px-4 py-2 text-caption text-text-tertiary">{copy.intercompany.byProduct}</h2>
           <ul>
@@ -489,11 +596,16 @@ function PayFacts({ invoice, framed = true }: { invoice: Invoice; framed?: boole
   )
 }
 
+function lineKey(row: SettlementLine): string {
+  return `${row.source_table}:${row.source_id}`
+}
+
 function rollup(lines: readonly SettlementLine[]): { id: string; name: string; qty: number; amount: number; prices: Set<string> }[] {
   const map = new Map<string, { id: string; name: string; qty: number; amount: number; prices: Set<string> }>()
   for (const line of lines) {
-    const current = map.get(line.product_id) ?? {
-      id: line.product_id,
+    const key = `${line.product_id}|${line.unit_price}|${line.product_name}`
+    const current = map.get(key) ?? {
+      id: key,
       name: line.product_name,
       qty: 0,
       amount: 0,
@@ -502,7 +614,7 @@ function rollup(lines: readonly SettlementLine[]): { id: string; name: string; q
     current.qty += Number(line.quantity)
     current.amount += Number(line.amount)
     current.prices.add(line.unit_price)
-    map.set(line.product_id, current)
+    map.set(key, current)
   }
   return [...map.values()]
 }

@@ -39,9 +39,9 @@ import {
 } from '@/ui'
 
 type Filter = 'moves' | 'all' | 'pending' | 'overdue'
-type ColumnId = 'period' | 'status' | 'deadline' | 'units' | 'amount' | 'liters'
+type ColumnId = 'period' | 'status' | 'deadline' | 'units' | 'amount' | 'total' | 'liters'
 
-const COLUMN_IDS: ColumnId[] = ['period', 'status', 'deadline', 'units', 'amount', 'liters']
+const COLUMN_IDS: ColumnId[] = ['period', 'status', 'deadline', 'units', 'amount', 'total', 'liters']
 const DEFAULT_HIDDEN = new Set<ColumnId>(['liters'])
 
 export function SettlementList({ me }: { me: Me }) {
@@ -97,7 +97,7 @@ function Loaded({ rows, loading, current }: { rows: SettlementRow[]; loading: bo
   const [filter, setFilter] = useState<Filter>('moves')
   const [hidden, setHidden] = useState<Set<ColumnId>>(new Set(DEFAULT_HIDDEN))
   const [picked, setPicked] = useState<Set<string>>(new Set())
-  const [widths, setWidths] = useState<Record<string, number>>({ period: 280, status: 180, deadline: 140, amount: 140 })
+  const [widths, setWidths] = useState<Record<string, number>>({ period: 280, status: 180, deadline: 140, amount: 140, total: 140 })
 
   const filtered = useMemo(() => {
     const query = fold(q.trim())
@@ -116,7 +116,8 @@ function Loaded({ rows, loading, current }: { rows: SettlementRow[]; loading: bo
       status: copy.intercompany.status,
       deadline: copy.intercompany.deadline,
       units: copy.intercompany.units,
-      amount: copy.intercompany.amount,
+      amount: copy.intercompany.subtotal,
+      total: copy.intercompany.total,
       liters: copy.intercompany.liters,
     }
     const all: GridColumn<SettlementRow>[] = [
@@ -133,6 +134,7 @@ function Loaded({ rows, loading, current }: { rows: SettlementRow[]; loading: bo
       { id: 'deadline', header: labels.deadline, cell: (row) => formatCivil(row.issue_deadline) },
       { id: 'units', header: labels.units, align: 'right', cell: (row) => formatQty(row.totals.units) },
       { id: 'amount', header: labels.amount, align: 'right', cell: (row) => formatAmount(row.totals.amount) },
+      { id: 'total', header: labels.total, align: 'right', cell: (row) => formatAmount(row.totals.total) },
       { id: 'liters', header: labels.liters, align: 'right', cell: (row) => litersLabel(row.totals.liters) },
     ]
     return all.filter((column) => !hidden.has(column.id as ColumnId))
@@ -194,8 +196,10 @@ function Loaded({ rows, loading, current }: { rows: SettlementRow[]; loading: bo
                       : id === 'units'
                         ? copy.intercompany.units
                         : id === 'amount'
-                          ? copy.intercompany.amount
-                          : copy.intercompany.liters}
+                          ? copy.intercompany.subtotal
+                          : id === 'total'
+                            ? copy.intercompany.total
+                            : copy.intercompany.liters}
               </MenuItem>
             ))}
           </GlassMenu>

@@ -10,6 +10,7 @@ import {
   listSettlementIndex,
   readSettlement,
   requestIntercompanyInvoice,
+  setSettlementExclusions,
   type SettlementIndexItem,
   type SettlementView,
 } from '../core/intercompany/settlement';
@@ -128,6 +129,24 @@ export async function postCloseSettlement(writer: Writer, request: Request, id: 
   }));
 }
 
+export async function postExclusions(writer: Writer, request: Request, id: string): Promise<SettlementView> {
+  requireUuid(id);
+  const user = sessionOf(request);
+  const body = await readObject(request);
+  const now = new Date();
+  const lines = parseExclusionLines(body.lines);
+  const restore = body.restore === true;
+  const reason = typeof body.reason === 'string' ? body.reason : '';
+  return writer.withWrite(actor(user, request), (tx) => setSettlementExclusions(tx, id, {
+    lines,
+    reason,
+    restore,
+    actorId: user.id,
+    now,
+    today: businessDate(now),
+  }));
+}
+
 export async function postInvoiceRequest(writer: Writer, request: Request, id: string): Promise<SettlementView> {
   requireUuid(id);
   const user = sessionOf(request);
@@ -175,6 +194,22 @@ function actor(user: { id: string }, request: Request) {
     id: user.id,
     requestId: request.headers.get('x-request-id') ?? newId(),
   };
+}
+
+function parseExclusionLines(value: unknown): { sourceTable: string; sourceId: string }[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw domainError('WC_VALIDATION', { lines: 'Elige al menos una línea' });
+  }
+  return value.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw domainError('WC_VALIDATION', { lines: 'Línea no válida' });
+    }
+    const row = item as Record<string, unknown>;
+    return {
+      sourceTable: typeof row.source_table === 'string' ? row.source_table : '',
+      sourceId: typeof row.source_id === 'string' ? row.source_id : '',
+    };
+  });
 }
 
 function requireUuid(value: string): void {

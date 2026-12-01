@@ -475,6 +475,27 @@ export const financeRestTools: readonly AnyTool[] = [
     web: settlementLink,
   }),
   defineRestWrite({
+    name: "finance_intercompany_settlement_exclude",
+    module: "finance",
+    scope: "billing.write",
+    title: "Excluir líneas de la liquidación",
+    description: "Con la liquidación abierta, deja fuera de la factura las líneas indicadas y guarda el motivo. Con restore vuelve a incluirlas. No cierra el mes ni emite nada.",
+    input: z.object({
+      id,
+      reason: z.string().min(3).max(200).optional().describe("Motivo, obligatorio salvo con restore"),
+      restore: z.boolean().optional().describe("true para volver a incluir las líneas"),
+      lines: z.array(z.object({
+        source_table: z.enum(["sales.delivery_note_line", "inventory.stock_move"]),
+        source_id: id,
+      }).strict()).min(1),
+    }).strict(),
+    route: "POST /v1/intercompany/settlements/:id/exclusions",
+    summary: (input) => input.restore
+      ? `Volverá a incluir ${input.lines.length} línea(s) en la liquidación abierta. ¿Confirmas?`
+      : `Excluirá ${input.lines.length} línea(s) de la liquidación abierta${input.reason ? `: ${input.reason}` : ""}. No entrarán en la factura. ¿Confirmas?`,
+    web: settlementLink,
+  }),
+  defineRestWrite({
     name: "finance_intercompany_invoice_request",
     module: "finance",
     scope: "billing.write",

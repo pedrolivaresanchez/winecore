@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import type { Writer } from '../../src/core/db/writer';
 import { sql } from '../../src/core/db/sql';
-import { closeSettlement, requestIntercompanyInvoice, type SettlementView } from '../../src/core/intercompany/settlement';
+import { closeSettlement, ensureOpenSettlement, requestIntercompanyInvoice, type SettlementView } from '../../src/core/intercompany/settlement';
 import { activateTariff } from '../../src/core/intercompany/tariff';
 import { createTestApp } from '../helpers';
 import {
@@ -124,15 +124,16 @@ describe('liquidación mensual P.O → CVPO', () => {
     });
     const view = await close('2027-11', '2027-12-01');
     const units = view.lines.reduce((sum, line) => sum + Number(line.quantity), 0);
-    expect(units).toBe(13);
-    expect(view.lines.map((line) => line.occurred_on).sort()).toEqual(['2027-11-01', '2027-11-01']);
+    expect(units).toBe(8);
+    expect(view.lines.map((line) => line.occurred_on).sort()).toEqual(['2027-11-01']);
+    expect(view.lines.some((line) => line.document_number === 'TR-1101')).toBe(false);
 
     const previous = await close('2027-10', '2027-11-01');
     const previousUnits = previous.lines.reduce((sum, line) => sum + Number(line.quantity), 0);
-    expect(previousUnits).toBe(9);
+    expect(previousUnits).toBe(6);
     expect(previous.lines.some((line) => line.quantity === '1.000')).toBe(false);
     expect(previous.lines.some((line) => line.quantity === '8.000')).toBe(false);
-    expect(previous.lines.some((line) => line.document_number === 'TR-1031')).toBe(true);
+    expect(previous.lines.some((line) => line.document_number === 'TR-1031')).toBe(false);
     expect(previous.lines.some((line) => line.document_number === 'TR-1101')).toBe(false);
   });
 
@@ -140,8 +141,8 @@ describe('liquidación mensual P.O → CVPO', () => {
     let awkward = '';
     await ctx.writer.withWrite(actor, async (tx) => {
       awkward = addProduct(tx, catalog, { sku: 'VINAWK', name: 'Vino incómodo', unitPrice: '0.833333', requiresLot: true });
-      await valuedTransfer(tx, catalog, awkward, '2027-04-02', '1.001', 'AWK-1');
-      await valuedTransfer(tx, catalog, awkward, '2027-04-18', '1.001', 'AWK-2');
+      await valuedTransfer(tx, catalog, awkward, '2027-04-02', '1.000', 'AWK-1');
+      await valuedTransfer(tx, catalog, awkward, '2027-04-18', '1.000', 'AWK-2');
     });
     const view = await close('2027-04', '2027-05-01');
     const awkwardLines = view.lines.filter((line) => line.product_id === awkward);
@@ -239,6 +240,197 @@ describe('liquidación mensual P.O → CVPO', () => {
     expect(forbidden.status).toBe(403);
   });
 
+  it('sustituye las líneas provisionales y deja la factura en borrador', async () => {
+    const sourceId = await ctx.writer.withWrite(actor, async (tx) => ownershipMove(tx, {
+      at: '2027-12-04T10:00:00Z',
+      units: 4,
+      productId: catalog.productId,
+      lotId: catalog.lotId,
+      locationId: catalog.fromLocationId,
+    }));
+    const outId = await outMoveId(ctx.writer, sourceId);
+    const settlementId = newId();
+    await ctx.writer.withWrite(actor, async (tx) => {
+      tx.write(sql`
+        INSERT INTO billing.intercompany_settlement (
+          id, seller_entity_id, buyer_entity_id, period_start, period_end, status, created_at
+        ) VALUES (
+          CAST(${settlementId} AS UUID), CAST(${PO} AS UUID), CAST(${CVPO} AS UUID),
+          DATE '2027-12-01', DATE '2027-12-31', 'open', TIMESTAMPTZ '2027-12-04 10:00:00+00'
+        )
+      `);
+      tx.write(sql`
+        INSERT INTO billing.intercompany_settlement_line (
+          id, settlement_id, source_table, source_id, product_id, lot_id, quantity,
+          base_unit_price, discount_pct, unit_price, below_cost, occurred_at
+        ) VALUES (
+          CAST(${newId()} AS UUID), CAST(${settlementId} AS UUID), 'inventory.stock_move',
+          CAST(${outId} AS UUID), CAST(${catalog.productId} AS UUID), CAST(${catalog.lotId} AS UUID),
+          4, 1, 0, 1, FALSE, TIMESTAMPTZ '2027-12-04 10:00:00+00'
+        )
+      `);
+    });
+    const view = await close('2027-12', '2028-01-02');
+    expect(view.status).toBe('closed');
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0]?.unit_price).toBe('5.000000');
+    expect(view.lines[0]?.quantity).toBe('4.000');
+    expect(view.invoice?.status).toBe('draft');
+    expect(view.invoice?.issue_date).toBeNull();
+    expect(view.totals.amount).toBe('20.00');
+    expect(view.totals.tax).toBe('4.20');
+    expect(view.totals.total).toBe('24.20');
+    const invoiceId = String(view.invoice?.id);
+    const stored = await ctx.writer.read<{ status: string; number: string | null; verifactu_record_id: string | null }>(sql`
+      SELECT status, number, verifactu_record_id
+      FROM billing.invoice WHERE id = CAST(${invoiceId} AS UUID)
+    `);
+    expect(stored[0]?.status).toBe('draft');
+    expect(stored[0]?.number ?? null).toBeNull();
+    expect(stored[0]?.verifactu_record_id ?? null).toBeNull();
+    expect(await count(ctx.writer, `SELECT count(*)::INTEGER AS n FROM billing.invoice_line WHERE invoice_id = CAST('${invoiceId}' AS UUID)`)).toBe(0);
+    expect(await count(ctx.writer, `SELECT count(*)::INTEGER AS n FROM regulatory.verifactu_record WHERE invoice_id = CAST('${invoiceId}' AS UUID)`)).toBe(0);
+    expect(await count(ctx.writer, `SELECT count(*)::INTEGER AS n FROM billing.intercompany_settlement_line WHERE settlement_id = CAST('${settlementId}' AS UUID)`)).toBe(1);
+  });
+
+  it('no cuenta un albarán anulado aunque el movimiento de titularidad siga en el libro', async () => {
+    await ctx.writer.withWrite(actor, async (tx) => {
+      ownershipMove(tx, {
+        at: '2027-01-08T10:00:00Z',
+        units: 3,
+        productId: catalog.productId,
+        lotId: catalog.lotId,
+        locationId: catalog.fromLocationId,
+      });
+      await cancelledOwnership(tx, catalog, '2027-01-17', 10, 'AL-ANUL');
+    });
+    const view = await close('2027-01', '2027-02-01');
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0]?.quantity).toBe('3.000');
+    expect(view.lines.some((line) => line.document_number === 'AL-ANUL')).toBe(false);
+    expect(view.totals.units).toBe('3.000');
+  });
+
+  it('no cuenta un traspaso en el que el stock sigue siendo de P.O', async () => {
+    await ctx.writer.withWrite(actor, async (tx) => {
+      const sameOwner = newId();
+      tx.write(sql`
+        INSERT INTO inventory.location (id, code, name, kind, controlling_entity_id)
+        VALUES (
+          CAST(${sameOwner} AS UUID),
+          ${`TFRP${sameOwner.replaceAll('-', '').slice(0, 6).toUpperCase()}`},
+          'Almacén TFRP',
+          'own_warehouse',
+          CAST(${PO} AS UUID)
+        )
+      `);
+      await plainTransfer(tx, catalog, catalog.fromLocationId, sameOwner, '2026-09-03', 42, 'AL-MISMO');
+      await plainTransfer(tx, catalog, catalog.fromLocationId, catalog.toLocationId, '2026-09-04', 7, 'AL-UBIC');
+      ownershipMove(tx, {
+        at: '2026-09-12T10:00:00Z',
+        units: 4,
+        productId: catalog.productId,
+        lotId: catalog.lotId,
+        locationId: catalog.fromLocationId,
+      });
+    });
+    const view = await close('2026-09', '2026-10-01');
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0]?.quantity).toBe('4.000');
+    expect(view.lines.some((line) => line.document_number === 'AL-MISMO' || line.document_number === 'AL-UBIC')).toBe(false);
+    expect(view.totals.amount).toBe('20.00');
+  });
+
+  it('valora a 0 € la línea de obsequio y deja la cata a tarifa', async () => {
+    await ctx.writer.withWrite(actor, async (tx) => {
+      tx.write(sql`
+        INSERT INTO catalog.standard_cost (id, product_id, valid_from, unit_cost, source, created_by)
+        VALUES (
+          CAST(${newId()} AS UUID), CAST(${catalog.productId} AS UUID), DATE '2026-01-01',
+          ${money.fromString('3')}, 'manual', ${OWNER}
+        )
+      `);
+      await pricedNote(tx, catalog, {
+        date: '2026-11-06',
+        units: 1,
+        number: 'AL-REGALO',
+        unitPrice: '0',
+        description: 'Obsequio',
+      });
+      await pricedNote(tx, catalog, {
+        date: '2026-11-11',
+        units: 1,
+        number: 'AL-CATA',
+        unitPrice: '200',
+        description: 'Cata magnum',
+      });
+    });
+    const view = await close('2026-11', '2026-12-01');
+    const gift = view.lines.find((line) => line.document_number === 'AL-REGALO');
+    const tasting = view.lines.find((line) => line.document_number === 'AL-CATA');
+    expect(gift?.unit_price).toBe('0.000000');
+    expect(gift?.amount).toBe('0.00');
+    expect(gift?.product_name).toContain('obsequio');
+    expect(gift?.below_cost).toBe(false);
+    expect(tasting?.unit_price).toBe('5.000000');
+    expect(tasting?.amount).toBe('5.00');
+    expect(view.totals.amount).toBe('5.00');
+    expect(view.totals.tax).toBe('1.05');
+    expect(view.totals.total).toBe('6.05');
+    expect(view.invoice?.status).toBe('draft');
+    const giftInvoice = view.invoice?.lines.find((line) => line.description.includes('obsequio'));
+    expect(giftInvoice?.line_base).toBe('0.00');
+    expect(giftInvoice?.unit_price).toBe('0.000000');
+  });
+
+  it('permite excluir una línea, con motivo, antes de cerrar', async () => {
+    const kept = await ctx.writer.withWrite(actor, async (tx) => ownershipMove(tx, {
+      at: '2026-12-02T10:00:00Z',
+      units: 2,
+      productId: catalog.productId,
+      lotId: catalog.lotId,
+      locationId: catalog.fromLocationId,
+    }));
+    const dropped = await ctx.writer.withWrite(actor, async (tx) => ownershipMove(tx, {
+      at: '2026-12-09T10:00:00Z',
+      units: 5,
+      productId: catalog.productId,
+      lotId: catalog.lotId,
+      locationId: catalog.fromLocationId,
+    }));
+    const opened = await ctx.writer.withWrite(actor, (tx) => ensureOpenSettlement(tx, {
+      period: '2026-12',
+      today: '2027-01-04',
+      actorId: OWNER,
+      now: new Date('2027-01-04T08:00:00Z'),
+    }));
+    const droppedId = await outMoveId(ctx.writer, dropped);
+    const response = await ctx.app.handle(new Request(`http://localhost/v1/intercompany/settlements/${opened.id}/exclusions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reason: 'Conteo que no corresponde',
+        lines: [{ source_table: 'inventory.stock_move', source_id: droppedId }],
+      }),
+    }));
+    expect(response.status).toBe(200);
+    const excluded = await response.json() as SettlementView;
+    expect(excluded.totals.units).toBe('2.000');
+    expect(excluded.totals.amount).toBe('10.00');
+    const marked = excluded.lines.find((line) => line.source_id === droppedId);
+    expect(marked?.excluded).toBe(true);
+    expect(marked?.exclusion_reason).toBe('Conteo que no corresponde');
+    const view = await close('2026-12', '2027-01-04');
+    expect(view.invoice?.status).toBe('draft');
+    expect(view.invoice?.lines).toHaveLength(1);
+    expect(view.invoice?.lines[0]?.quantity).toBe('2.000');
+    expect(view.invoice?.subtotal).toBe('10.00');
+    expect(view.totals.amount).toBe('10.00');
+    const keptId = await outMoveId(ctx.writer, kept);
+    expect(view.lines.find((line) => line.source_id === droppedId)?.excluded).toBe(true);
+    expect(view.lines.find((line) => line.source_id === keptId)?.excluded).toBe(false);
+  });
+
   async function close(period: string, today: string): Promise<SettlementView> {
     return ctx.writer.withWrite(actor, (tx) => closeSettlement(tx, {
       period,
@@ -298,6 +490,186 @@ async function valuedTransfer(
     VALUES (
       CAST(${lineId} AS UUID), CAST(${noteId} AS UUID), 1, CAST(${productId} AS UUID),
       CAST(${catalog.lotId} AS UUID), 'Traspaso', ${quantity}
+    )
+  `);
+  const units = Number(quantity);
+  ownershipMove(tx, {
+    at: `${issueDate}T12:00:00Z`,
+    units,
+    productId,
+    lotId: catalog.lotId,
+    locationId: catalog.fromLocationId,
+    sourceTable: 'sales.delivery_note',
+    sourceId: noteId,
+    sourceLineId: lineId,
+  });
+}
+
+async function outMoveId(writer: Writer, sourceId: string): Promise<string> {
+  const rows = await writer.read<{ id: string }>(sql`
+    SELECT id FROM inventory.stock_move
+    WHERE move_type = 'ownership_out' AND source_id = CAST(${sourceId} AS UUID)
+    LIMIT 1
+  `);
+  const id = rows[0]?.id;
+  if (!id) throw new Error('falta el movimiento de salida');
+  return String(id).toLowerCase();
+}
+
+async function customerId(tx: Parameters<typeof ownershipMove>[0]): Promise<string> {
+  const rows = await tx.read<{ id: string }>(sql`
+    SELECT id FROM party.contact WHERE tax_id = 'B00000000' AND archived_at IS NULL LIMIT 1
+  `);
+  const id = rows[0]?.id;
+  if (!id) throw new Error('falta el cliente');
+  return String(id);
+}
+
+async function pricedNote(
+  tx: Parameters<typeof ownershipMove>[0],
+  catalog: Catalog,
+  input: { date: string; units: number; number: string; unitPrice: string; description: string },
+): Promise<void> {
+  const noteId = newId();
+  const lineId = newId();
+  const customer = await customerId(tx);
+  tx.write(sql`
+    INSERT INTO sales.delivery_note (
+      id, legal_entity_id, customer_id, number, kind, status, issue_date, from_location_id, created_by
+    ) VALUES (
+      CAST(${noteId} AS UUID), CAST(${CVPO} AS UUID), CAST(${customer} AS UUID), ${input.number},
+      'sale', 'issued', CAST(${input.date} AS DATE), CAST(${catalog.fromLocationId} AS UUID), 'test'
+    )
+  `);
+  tx.write(sql`
+    INSERT INTO sales.delivery_note_line (
+      id, delivery_note_id, line_no, product_id, lot_id, description, quantity, unit_price
+    ) VALUES (
+      CAST(${lineId} AS UUID), CAST(${noteId} AS UUID), 1, CAST(${catalog.productId} AS UUID),
+      CAST(${catalog.lotId} AS UUID), ${input.description}, ${String(input.units)}, ${input.unitPrice}
+    )
+  `);
+  ownershipMove(tx, {
+    at: `${input.date}T12:00:00Z`,
+    units: input.units,
+    productId: catalog.productId,
+    lotId: catalog.lotId,
+    locationId: catalog.fromLocationId,
+    sourceTable: 'sales.delivery_note',
+    sourceId: noteId,
+    sourceLineId: lineId,
+  });
+}
+
+async function cancelledOwnership(
+  tx: Parameters<typeof ownershipMove>[0],
+  catalog: Catalog,
+  date: string,
+  units: number,
+  number: string,
+): Promise<void> {
+  const noteId = newId();
+  const lineId = newId();
+  const customer = await customerId(tx);
+  tx.write(sql`
+    INSERT INTO sales.delivery_note (
+      id, legal_entity_id, customer_id, number, kind, status, issue_date, from_location_id, created_by
+    ) VALUES (
+      CAST(${noteId} AS UUID), CAST(${CVPO} AS UUID), CAST(${customer} AS UUID), ${number},
+      'sale', 'issued', CAST(${date} AS DATE), CAST(${catalog.fromLocationId} AS UUID), 'test'
+    )
+  `);
+  tx.write(sql`
+    INSERT INTO sales.delivery_note_line (
+      id, delivery_note_id, line_no, product_id, lot_id, description, quantity, unit_price
+    ) VALUES (
+      CAST(${lineId} AS UUID), CAST(${noteId} AS UUID), 1, CAST(${catalog.productId} AS UUID),
+      CAST(${catalog.lotId} AS UUID), 'CHEMIC', ${String(units)}, '6.40'
+    )
+  `);
+  ownershipMove(tx, {
+    at: `${date}T10:00:00Z`,
+    units,
+    productId: catalog.productId,
+    lotId: catalog.lotId,
+    locationId: catalog.fromLocationId,
+    sourceTable: 'sales.delivery_note',
+    sourceId: noteId,
+    sourceLineId: lineId,
+  });
+  const moves = await tx.read<{
+    id: string;
+    location_id: string;
+    owner_entity_id: string;
+    lot_id: string;
+    product_id: string;
+    product_state: string;
+    qty_units: number;
+    volume_ml: number;
+    source_table: string;
+    source_id: string;
+    source_line_id: string | null;
+  }>(sql`
+    SELECT id, location_id, owner_entity_id, lot_id, product_id, product_state, qty_units, volume_ml,
+           source_table, source_id, source_line_id
+    FROM inventory.stock_move
+    WHERE source_id = CAST(${noteId} AS UUID) AND move_type IN ('ownership_out', 'ownership_in')
+  `);
+  for (const move of moves) {
+    tx.write(sql`
+      INSERT INTO inventory.stock_move (
+        id, occurred_at, move_type, location_id, owner_entity_id, lot_id, product_id, product_state,
+        qty_units, volume_ml, source_table, source_id, source_line_id, reverses_move_id, created_by
+      ) VALUES (
+        CAST(${newId()} AS UUID),
+        TIMESTAMPTZ '2027-01-25 11:00:00+00',
+        'reversal',
+        CAST(${String(move.location_id)} AS UUID),
+        CAST(${String(move.owner_entity_id)} AS UUID),
+        CAST(${String(move.lot_id)} AS UUID),
+        CAST(${String(move.product_id)} AS UUID),
+        ${String(move.product_state)},
+        ${-Number(move.qty_units)},
+        ${-Number(move.volume_ml)},
+        ${String(move.source_table)},
+        CAST(${String(move.source_id)} AS UUID),
+        CAST(${String(move.source_line_id)} AS UUID),
+        CAST(${String(move.id)} AS UUID),
+        'test'
+      )
+    `);
+  }
+  tx.write(sql`
+    UPDATE sales.delivery_note
+    SET status = 'cancelled', cancelled_reason = 'Anulado'
+    WHERE id = CAST(${noteId} AS UUID)
+  `);
+}
+
+async function plainTransfer(
+  tx: Parameters<typeof ownershipMove>[0],
+  catalog: Catalog,
+  fromLocationId: string,
+  toLocationId: string,
+  date: string,
+  units: number,
+  number: string,
+): Promise<void> {
+  const noteId = newId();
+  const lineId = newId();
+  tx.write(sql`
+    INSERT INTO sales.delivery_note (
+      id, legal_entity_id, number, kind, status, issue_date, from_location_id, to_location_id, created_by
+    ) VALUES (
+      CAST(${noteId} AS UUID), CAST(${PO} AS UUID), ${number}, 'transfer', 'issued',
+      CAST(${date} AS DATE), CAST(${fromLocationId} AS UUID), CAST(${toLocationId} AS UUID), 'test'
+    )
+  `);
+  tx.write(sql`
+    INSERT INTO sales.delivery_note_line (id, delivery_note_id, line_no, product_id, lot_id, description, quantity)
+    VALUES (
+      CAST(${lineId} AS UUID), CAST(${noteId} AS UUID), 1, CAST(${catalog.productId} AS UUID),
+      CAST(${catalog.lotId} AS UUID), 'Traspaso', ${String(units)}
     )
   `);
 }
