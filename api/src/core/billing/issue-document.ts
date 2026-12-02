@@ -11,6 +11,7 @@ import type { InvoiceLang, PartyIdentity, TaxIdType } from './pdf/types';
 import type { ComputedInvoice } from './compute';
 import type { InvoiceView, TaxView } from './readModel';
 import { isSimplifiedInvoice } from './simplified';
+import { showsZeroTransfer, snapshotTaxId } from './zero-transfer';
 
 export async function openIssuedDelivery(
   tx: Tx,
@@ -159,6 +160,14 @@ async function loadedInvoice(
     deliveryNoteNumbers: noteNumbers,
     verifactu: { active: false, qrUrl: null, qrModules: null },
     pdfAttachmentId: null,
+    zeroTransfer: showsZeroTransfer({
+      issuerCode: view.entity.code,
+      total: totals.total,
+      taxIds: [customer?.taxId, snapshotTaxId(view.header.customerSnapshot)],
+      isIntercompany: view.header.isIntercompany,
+      internalCustomer: customer?.internal === true,
+      marked: view.header.legacyRefs.zero_transfer === true,
+    }),
   };
 }
 

@@ -123,4 +123,9 @@ export interface IssuedInvoice {
   verifactu: VerifactuSlot;
   /** Set once the PDF is stored. The renderer does not draw it. */
   pdfAttachmentId: string | null;
+  /**
+   * Traspaso sin cargo de P.O a CVPO. El PDF imprime el rótulo y los importes
+   * a 0,00 €, IVA incluido.
+   */
+  zeroTransfer?: boolean;
 }

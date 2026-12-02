@@ -27,6 +27,7 @@ import {
   utcMidnight,
 } from './format';
 import { QR_LABEL, QR_LEGEND } from './qr';
+import { ZERO_TRANSFER_LABEL } from '../zero-transfer';
 import type {
   InvoiceLang,
   InvoiceLineView,
@@ -191,6 +192,7 @@ export async function renderInvoicePdf(
   });
 
   const references: string[] = [];
+  if (invoice.zeroTransfer) references.push(ZERO_TRANSFER_LABEL[lang]);
   for (const rectification of sortRectifications(invoice.rectifications)) {
     references.push(rectificationLine(rectification, lang), `${labels.reason}: ${rectification.reason}`);
   }

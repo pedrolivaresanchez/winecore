@@ -2176,6 +2176,7 @@
     "verifactuAccepted": "Aceptada",
     "complete": "Completa",
     "cellarSale": "Venta bodega",
+    "zeroTransfer": "Traspaso sin cargo",
     "cellarRectification": "Rectifica bodega",
     "cellarHint": "Factura simplificada de CVPO. Hasta 400 €, o 3.000 € en la web y en la bodega.",
     "verifactuHistorical": "Histórica",
