@@ -240,11 +240,29 @@ export const inventoryRestTools: readonly AnyTool[] = [
     module: "inventory",
     scope: "inventory.count",
     title: "Pedir la contabilización del aforo",
-    description: "Pide la aprobación para contabilizar un aforo en revisión. Al aprobarse se regularizan las existencias físicas y fiscales con las diferencias; hasta entonces no cambia nada.",
+    description: "Pide la aprobación para contabilizar un aforo en revisión. Al aprobarse se regularizan las existencias físicas y, si el plan las trae, las fiscales; hasta entonces no cambia nada. Si quedó aprobada sin contabilizar, inventory_count_post la contabiliza.",
     input: z.object({ id }).strict(),
     route: "POST /v1/inventory-counts/:id/post-request",
     current: { route: "GET /v1/inventory-counts/:id" },
     summary: (_input, current) => `Pedir la aprobación para contabilizar el aforo${countLabel(current)}: al aprobarse se ajustan las existencias físicas y fiscales con sus diferencias. ¿Confirmas?`,
+    web: countLink,
+  }),
+  defineRestWrite({
+    name: "inventory_count_post",
+    module: "inventory",
+    scope: "inventory.count",
+    title: "Contabilizar el aforo",
+    description: "Contabiliza un aforo cuya aprobación de ajuste ya está aprobada. Escribe los movimientos físicos y, si el plan los trae, los fiscales, exactamente una vez, y deja el aforo contabilizado. Si ya está contabilizado, devuelve esos movimientos sin repetirlos. Un aforo que no está aprobado no se contabiliza.",
+    input: z.object({ id }).strict(),
+    route: "POST /v1/inventory-counts/:id/post",
+    current: { route: "GET /v1/inventory-counts/:id" },
+    summary: (_input, current) => {
+      const status = typeof current === "object" && current !== null ? (current as { status?: unknown }).status : null;
+      if (status === "posted") {
+        return `El aforo${countLabel(current)} ya está contabilizado: no se volverá a mover el stock. ¿Confirmas?`;
+      }
+      return `Contabilizar el aforo${countLabel(current)}: registra una sola vez los ajustes físicos y fiscales ya aprobados. ¿Confirmas?`;
+    },
     web: countLink,
   }),
   defineRestRead({

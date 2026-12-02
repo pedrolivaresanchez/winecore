@@ -1219,9 +1219,12 @@ export async function submitInventoryCount(writer: Writer, actor: Actor, countId
 }
 
 /**
- * Contabiliza un aforo en revisión. Recalcula el plan y exige que su hash
- * coincida con la aprobación `inventory_adjustment` (`WC040` si cambió).
- * Consume esa aprobación en la misma escritura que los movimientos.
+ * Contabiliza un aforo en revisión cuya aprobación `inventory_adjustment` ya
+ * está aprobada. Recalcula el plan y exige que su hash coincida (`WC040` si
+ * cambió). Consume esa aprobación en la misma escritura que los movimientos
+ * físicos y, si el plan los trae, los fiscales. Un aforo que no está aprobado
+ * no se contabiliza. Si ya está contabilizado, devuelve los mismos movimientos
+ * y no escribe ninguno nuevo.
  */
 export async function postInventoryCount(
   writer: Writer,
@@ -1232,7 +1235,7 @@ export async function postInventoryCount(
   const policies = await loadApprovalPolicies(writer);
   return writer.withWrite(actor, async (tx) => {
     const count = await readCount(tx, countId);
-    if (count.status === "posted") invalid("El aforo ya está contabilizado.", { status: "posted" });
+    if (count.status === "posted") return postedMoves(tx, countId);
     if (count.status !== "review") {
       invalid("El aforo no admite esta acción en su estado actual.", { status: count.status });
     }
@@ -1291,6 +1294,30 @@ export async function postInventoryCount(
       fiscal_move_ids: fiscal.flatMap((move) => (move.id ? [move.id] : [])),
     };
   });
+}
+
+async function postedMoves(
+  tx: Tx,
+  countId: string,
+): Promise<{ id: string; status: "posted"; physical_move_ids: string[]; fiscal_move_ids: string[] }> {
+  const [physical, fiscal] = await Promise.all([
+    tx.read<{ id: string }>(`
+      SELECT id FROM inventory.stock_move
+      WHERE source_table = 'inventory.inventory_count' AND source_id = ${uuidSql(countId)}
+      ORDER BY id
+    `),
+    tx.read<{ id: string }>(`
+      SELECT id FROM inventory.fiscal_move
+      WHERE source_table = 'inventory.inventory_count' AND source_id = ${uuidSql(countId)}
+      ORDER BY id
+    `),
+  ]);
+  return {
+    id: countId,
+    status: "posted",
+    physical_move_ids: physical.map((row) => asId(row.id)),
+    fiscal_move_ids: fiscal.map((row) => asId(row.id)),
+  };
 }
 
 function differs(line: CountLineRow): boolean {
@@ -1377,7 +1404,26 @@ async function presentLines(reader: Reader, lines: readonly CountLineRow[]) {
   });
 }
 
-async function presentCount(reader: Reader, count: InventoryCountRow, lines: readonly CountLineRow[], includeLines: boolean) {
+async function approvalStatuses(reader: Reader, ids: readonly (string | null)[]): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  const map = new Map<string, string>();
+  if (unique.length === 0) return map;
+  const rows = await reader.read<{ id: string; status: string }>(`
+    SELECT id, status
+    FROM ops.approval_request
+    WHERE id IN (${unique.map((id) => uuidSql(id)).join(", ")})
+  `);
+  for (const row of rows) map.set(asId(row.id), String(row.status));
+  return map;
+}
+
+async function presentCount(
+  reader: Reader,
+  count: InventoryCountRow,
+  lines: readonly CountLineRow[],
+  includeLines: boolean,
+  approvalStatus: string | null,
+) {
   const [entity, locations] = await Promise.all([
     codeMap(reader, "core.legal_entity", "code", [count.legal_entity_id]),
     codeMap(reader, "inventory.location", "code", count.location_ids),
@@ -1385,6 +1431,7 @@ async function presentCount(reader: Reader, count: InventoryCountRow, lines: rea
   const presented = includeLines ? await presentLines(reader, lines) : undefined;
   return {
     ...count,
+    approval_status: approvalStatus,
     legal_entity_code: entity.get(count.legal_entity_id)?.code == null ? null : String(entity.get(count.legal_entity_id)?.code),
     location_codes: count.location_ids.map((id) => String(locations.get(id)?.code ?? id)),
     difference_count: lines.filter(differs).length,
@@ -1412,11 +1459,17 @@ export async function listInventoryCounts(writer: Writer, legalEntityId: string 
     writer.read<{ total: unknown }>(`SELECT count(*)::BIGINT AS total FROM inventory.inventory_count ${where}`),
   ]);
   const page = rows.slice(0, limit);
-  const items = [];
+  const loaded = [];
   for (const row of page) {
     const count = await readCount(writer, asId(row.id));
     const lines = await readLines(writer, count.id);
-    items.push(await presentCount(writer, count, lines, false));
+    loaded.push({ count, lines });
+  }
+  const approvals = await approvalStatuses(writer, loaded.map((item) => item.count.approval_request_id));
+  const items = [];
+  for (const item of loaded) {
+    const approval = item.count.approval_request_id ? approvals.get(item.count.approval_request_id) ?? null : null;
+    items.push(await presentCount(writer, item.count, item.lines, false, approval));
   }
   return {
     items,
@@ -1428,5 +1481,7 @@ export async function listInventoryCounts(writer: Writer, legalEntityId: string 
 export async function getInventoryCount(writer: Writer, id: string) {
   const count = await readCount(writer, id);
   const lines = await readLines(writer, id);
-  return presentCount(writer, count, lines, true);
+  const approvals = await approvalStatuses(writer, [count.approval_request_id]);
+  const approval = count.approval_request_id ? approvals.get(count.approval_request_id) ?? null : null;
+  return presentCount(writer, count, lines, true, approval);
 }

@@ -184,6 +184,7 @@ import {
 } from './routes/series';
 import {
   closeInventoryCountRoute,
+  commitInventoryCountRoute,
   getInventoryCountRoute,
   listInventoryCountsRoute,
   postInventoryCountRoute,
@@ -756,6 +757,9 @@ export function createApp(deps: AppDeps) {
       beforeHandle: requirePermission(guardDeps, 'inventory.count'),
     })
     .post('/v1/inventory-counts/:id/post-request', ({ request, params }) => submitInventoryCountRoute(deps.writer, request, params), {
+      beforeHandle: requirePermission(guardDeps, 'inventory.count'),
+    })
+    .post('/v1/inventory-counts/:id/post', ({ request, params }) => commitInventoryCountRoute(deps.writer, request, params), {
       beforeHandle: requirePermission(guardDeps, 'inventory.count'),
     })
     // Bodega: ubicaciones, recipientes, lotes y operaciones.

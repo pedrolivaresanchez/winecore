@@ -1,5 +1,6 @@
 import type { EntityCode, MeEntity } from '@/lib/types'
 import type {
+  CountApprovalStatus,
   CountKind,
   CountLine,
   CountStatus,
@@ -50,6 +51,7 @@ const STATES = new Set<ProductState>(['grape', 'must', 'wine', 'packaged_unlabel
 const CLASSES = new Set<ProductClass>(['bulk', 'bulk_wood', 'packaged'])
 const KINDS = new Set<CountKind>(['opening', 'periodic', 'inspection', 'spot'])
 const STATUSES = new Set<CountStatus>(['draft', 'counting', 'review', 'approved', 'posted', 'cancelled'])
+const APPROVALS = new Set<CountApprovalStatus>(['pending', 'approved', 'rejected', 'expired', 'cancelled', 'consumed'])
 
 export function emptyCatalog(entities: MeEntity[]): Catalog {
   const catalog: Catalog = {
@@ -294,6 +296,7 @@ export function toCount(raw: unknown, catalog: Catalog): InventoryCount {
   const entityId = idOf(row, 'legal_entity_id') ?? ''
   const kind = text(row, 'kind')
   const status = text(row, 'status')
+  const approval = text(row, 'approval_status')
   const provided = intOrNull(row, 'difference_count')
   return {
     id: idOf(row, 'id') ?? '',
@@ -306,6 +309,7 @@ export function toCount(raw: unknown, catalog: Catalog): InventoryCount {
     location_codes: resolvedCodes,
     status: STATUSES.has(status as CountStatus) ? (status as CountStatus) : 'counting',
     approval_request_id: idOf(row, 'approval_request_id'),
+    approval_status: approval && APPROVALS.has(approval as CountApprovalStatus) ? (approval as CountApprovalStatus) : null,
     signed_by: idOf(row, 'signed_by'),
     signed_by_name: text(row, 'signed_by_name'),
     signed_at: text(row, 'signed_at'),

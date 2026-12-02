@@ -40,9 +40,11 @@ describe('permisos de existencias', () => {
 
       const cellarCount = await ctx.app.handle(call('POST', '/v1/inventory-counts', body, 'bodega@winecore.test'));
       expect(cellarCount.status).toBe(200);
-      const created = await jsonOf<{ status: string; kind: string }>(cellarCount);
+      const created = await jsonOf<{ id: string; status: string; kind: string }>(cellarCount);
       expect(created.status).toBe('counting');
       expect(created.kind).toBe('periodic');
+      const advisorPost = await ctx.app.handle(call('POST', `/v1/inventory-counts/${created.id}/post`, {}, 'asesor@winecore.test'));
+      expect(advisorPost.status).toBe(403);
 
       const fieldRead = await ctx.app.handle(call('GET', '/v1/stock/balances?at=2027-06-01', undefined, 'campo@winecore.test'));
       expect(fieldRead.status).toBe(403);

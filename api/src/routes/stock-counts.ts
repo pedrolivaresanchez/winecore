@@ -4,6 +4,7 @@ import {
   createInventoryCount,
   getInventoryCount,
   listInventoryCounts,
+  postInventoryCount,
   putInventoryCountLines,
   submitInventoryCount,
 } from '../core/inventory/service/counts.service';
@@ -59,4 +60,18 @@ export async function submitInventoryCountRoute(
   params: { id?: string },
 ) {
   return submitInventoryCount(writer, actorFrom(request), countId(params));
+}
+
+export async function commitInventoryCountRoute(
+  writer: Writer,
+  request: Request,
+  params: { id?: string },
+) {
+  const posted = await postInventoryCount(writer, actorFrom(request), countId(params));
+  const view = await getInventoryCount(writer, posted.id);
+  return {
+    ...view,
+    physical_move_ids: posted.physical_move_ids,
+    fiscal_move_ids: posted.fiscal_move_ids,
+  };
 }
