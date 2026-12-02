@@ -45,6 +45,7 @@ function build(options: {
   dues?: IssuedInvoice['dues'];
   verifactu?: IssuedInvoice['verifactu'];
   pdfAttachmentId?: string | null;
+  zeroTransfer?: boolean;
   rectifications?: IssuedInvoice['rectifications'];
   importeTotal?: string;
 }): IssuedInvoice {
@@ -156,6 +157,7 @@ function build(options: {
     deliveryNoteNumbers: options.deliveryNoteNumbers ?? [],
     verifactu: options.verifactu ?? { active: false, qrUrl: null, qrModules: null },
     pdfAttachmentId: options.pdfAttachmentId ?? null,
+    zeroTransfer: options.zeroTransfer === true,
   };
 }
 
@@ -654,5 +656,44 @@ describe('renderInvoicePdf', () => {
     expect(text).toContain('Linea 50');
     expect(text).not.toContain(QR_LABEL);
     expect(text.match(/^BASE IMPONIBLE$/gmu)?.length).toBe(1);
+  });
+
+  it('imprime el traspaso sin cargo con líneas, IVA y total a 0,00 €', async () => {
+    const plain = await textOf(build({ taxCode: IVA21, qty: '6', unitPrice: '0', description: 'Muestra Tinto 0,75 L' }), 'es');
+    expect(plain).toContain('0,00€');
+    expect(plain).toContain('IVA 21%');
+    expect(plain).not.toContain('Traspaso sin cargo');
+
+    const invoice = build({
+      taxCode: IVA21,
+      qty: '6',
+      unitPrice: '0',
+      description: 'Muestra Tinto 0,75 L',
+      zeroTransfer: true,
+    });
+    const spanish = await textOf(invoice, 'es');
+    expect(spanish).toContain('Traspaso sin cargo');
+    expect(spanish).toContain('Muestra Tinto 0,75 L');
+    expect(spanish).toContain('IVA 21%');
+    expect(spanish).toContain('BASE IMPONIBLE');
+    expect(spanish).toContain('TOTAL');
+    expect(spanish.match(/0,00€/gu)?.length).toBeGreaterThanOrEqual(5);
+    expect(spanish).not.toContain('145,20');
+
+    const english = await textOf(invoice, 'en');
+    expect(english).toContain('Intercompany 0 €');
+    expect(english).toContain('VAT 21%');
+    expect(english.match(/€0\.00/gu)?.length).toBeGreaterThanOrEqual(5);
+
+    const zeroRate = await textOf(build({
+      taxCode: NS_LOC,
+      qty: '4',
+      unitPrice: '0',
+      description: 'Muestra sin IVA',
+      zeroTransfer: true,
+    }), 'es');
+    expect(zeroRate).toContain('Traspaso sin cargo');
+    expect(zeroRate).toContain('IVA 0%');
+    expect(zeroRate).toContain('0,00€');
   });
 });

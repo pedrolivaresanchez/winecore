@@ -21,6 +21,7 @@ import {
 } from './readModel';
 import { simplifiedIssues } from './simplified';
 import type { TaxCode } from './taxCodes';
+import { allowsZeroInvoice, snapshotTaxId } from './zero-transfer';
 
 export interface ValidationResult {
   errors: IssueItem[];
@@ -184,7 +185,14 @@ export async function validateView(
   }));
 
   if (computed) {
-    if (computed.totalToPay.isZero()) {
+    // El traspaso de botellas de P.O a CVPO (regalos y muestras) puede ir a 0 €
+    // para servir de justificante en SILICIE. El resto sigue bloqueado.
+    if (computed.totalToPay.isZero() && !allowsZeroInvoice({
+      issuerCode: view.entity.code,
+      taxIds: [customer?.taxId, snapshotTaxId(header.customerSnapshot)],
+      isIntercompany: header.isIntercompany,
+      internalCustomer: customer?.internal === true,
+    })) {
       errors.push(issue('WC_INV_TOTAL_ZERO', 'El total de la factura no puede ser cero', 'total'));
     }
     if (computed.importeTotal.abs().gte(MILLION) || computed.totalToPay.abs().gte(MILLION)) {

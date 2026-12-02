@@ -108,6 +108,8 @@ export type Invoice = {
   stock_already_deducted?: boolean
   stock_already_reason?: string | null
   moves_stock?: boolean
+  /** Traspaso a 0 € de P.O a CVPO. */
+  zero_transfer?: boolean
   subtotal: string | null
   tax_total: string | null
   surcharge_total: string | null

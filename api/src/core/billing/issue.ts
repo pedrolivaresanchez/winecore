@@ -19,6 +19,7 @@ import {
 } from './readModel';
 import { anonymousSnapshot, isSimplifiedInvoice } from './simplified';
 import { validateInvoice } from './validate';
+import { allowsZeroInvoice } from './zero-transfer';
 
 /**
  * Emisión en la escritura que ya abrió la ruta.
@@ -120,6 +121,15 @@ export async function issueInvoice(
   const snapshot = customer
     ? customerSnapshot(customer)
     : anonymousSnapshot(await issuerAddress(tx, view.header.legalEntityId));
+  const zeroTransfer = computed.totalToPay.isZero() && allowsZeroInvoice({
+    issuerCode: view.entity.code,
+    taxIds: [customer?.taxId],
+    isIntercompany: view.header.isIntercompany,
+    internalCustomer: customer?.internal === true,
+  });
+  const legacyRefs = zeroTransfer
+    ? { ...view.header.legacyRefs, zero_transfer: true }
+    : view.header.legacyRefs;
   const taxes = taxRows(computed);
   const dues = computed.dues.map((due, index) => ({
     seq: index + 1,
@@ -192,6 +202,7 @@ export async function issueInvoice(
       surcharge_total = ${decimalOf(totals.surcharge_total)},
       withholding_total = ${decimalOf(totals.withholding_total)},
       total = ${decimalOf(totals.total)},
+      legacy_refs = CASE WHEN ${zeroTransfer} THEN ${sql.json(legacyRefs)} ELSE legacy_refs END,
       issued_by = CAST(${input.actor.id} AS UUID),
       issued_at = ${now},
       updated_at = ${now}
@@ -202,7 +213,14 @@ export async function issueInvoice(
     rowId: view.header.id,
     action: 'UPDATE',
     before: { status: view.header.status, number: null, series_id: loaded.header.seriesId },
-    after: { status: 'issued', number, series_id: series.id, issue_date: issueDate, total: totals.total },
+    after: {
+      status: 'issued',
+      number,
+      series_id: series.id,
+      issue_date: issueDate,
+      total: totals.total,
+      ...(zeroTransfer ? { zero_transfer: true } : {}),
+    },
   });
   writeDeliveryStatuses(tx, deliveries, now);
   if (view.header.salesOrderId && !otherOrder[0]) {

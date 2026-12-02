@@ -4,6 +4,8 @@ import { money } from '../../money';
 import { loadDocumentProfile } from '../../pdf/profile';
 import { shipToFrom } from '../../pdf/ship-to';
 import type { SqlReader } from './documents';
+import { flag } from '../format';
+import { showsZeroTransfer, snapshotTaxId } from '../zero-transfer';
 import { addAmounts, subAmounts, sameAmount } from './format';
 import type {
   InvoiceLineView,
@@ -41,7 +43,7 @@ export async function loadInvoiceDocument(reader: SqlReader, id: string): Promis
       i.customer_id, i.customer_snapshot, i.currency, i.language, i.description,
       i.subtotal, i.tax_total, i.surcharge_total, i.withholding_total, i.total,
       i.payment_method, i.notes, i.customer_note, i.incoterm, i.pdf_attachment_id, i.legal_mentions,
-      i.ship_to, i.customer_references,
+      i.ship_to, i.customer_references, i.legacy_refs, i.is_intercompany,
       i.sent_at, i.sent_by, i.sent_channel,
       e.code AS entity_code, e.legal_name AS issuer_name, e.trade_name AS issuer_trade,
       e.tax_id AS issuer_tax_id, e.address_line, e.postal_code, e.city, e.province,
@@ -193,6 +195,14 @@ export async function loadInvoiceDocument(reader: SqlReader, id: string): Promis
       qrModules: null,
     },
     pdfAttachmentId: header.pdf_attachment_id == null ? linkedPdf : text(header.pdf_attachment_id),
+    zeroTransfer: showsZeroTransfer({
+      issuerCode: text(header.entity_code),
+      total: totalToPay,
+      taxIds: [snapshotTaxId(asObject(header.customer_snapshot))],
+      isIntercompany: flag(header.is_intercompany),
+      internalCustomer: false,
+      marked: asObject(header.legacy_refs)?.zero_transfer === true,
+    }),
     status,
     sentAt,
     sentBy,

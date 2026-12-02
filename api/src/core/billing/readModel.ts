@@ -18,6 +18,7 @@ import {
 } from './format';
 import { invoiceOrigin, type InvoiceOrigin } from './origin';
 import { readStockAlready, skipsStock } from './stock-already';
+import { showsZeroTransfer, snapshotTaxId } from './zero-transfer';
 
 type Read = Pick<Tx, 'read'>;
 
@@ -64,6 +65,8 @@ export interface HeaderView {
   /** Marca explícita del borrador. El motivo es obligatorio cuando es true. */
   stockAlreadyDeducted: boolean;
   stockAlreadyReason: string | null;
+  /** Factura de la liquidación P.O → CVPO. No es el traspaso a coste cero. */
+  isIntercompany: boolean;
   /**
    * No crear movimientos al emitir: la propia marca, o la de una factura
    * de WineCore que esta rectifica.
@@ -143,6 +146,8 @@ export interface CustomerView {
   kind: 'company' | 'person';
   archived: boolean;
   vatValidatedAt: string | null;
+  /** Contacto comprador de CVPO (legacy_refs.internal). */
+  internal: boolean;
   /** Teléfono y correo de la persona de contacto (la que recibe facturas, si la hay). */
   phone: string | null;
   email: string | null;
@@ -250,6 +255,7 @@ export function headerOf(row: Record<string, unknown>): HeaderView {
     returnDeliveryNote: physical.returnDeliveryNote,
     stockAlreadyDeducted: false,
     stockAlreadyReason: null,
+    isIntercompany: flag(row.is_intercompany),
     skipsStock: false,
     createdAt: stamp(row.created_at) ?? '',
     updatedAt: stamp(row.updated_at) ?? '',
@@ -392,6 +398,7 @@ export async function loadCustomer(tx: Read, id: string): Promise<CustomerView |
     kind: row.kind === 'person' ? 'person' : 'company',
     archived: row.archived_at != null,
     vatValidatedAt: stamp(row.vat_id_validated_at),
+    internal: jsonObject(row.legacy_refs)?.internal === true,
     phone,
     email,
     address: address ? {
@@ -586,6 +593,14 @@ export function presentInvoice(
     stock_already_deducted: header.stockAlreadyDeducted,
     stock_already_reason: header.stockAlreadyReason,
     moves_stock: !header.skipsStock,
+    zero_transfer: showsZeroTransfer({
+      issuerCode: view.entity.code,
+      total: header.total,
+      taxIds: [view.customer?.taxId, snapshotTaxId(header.customerSnapshot)],
+      isIntercompany: header.isIntercompany,
+      internalCustomer: view.customer?.internal === true,
+      marked: header.legacyRefs.zero_transfer === true,
+    }),
     incoterm: header.incoterm,
     subtotal: header.subtotal,
     tax_total: header.taxTotal,
