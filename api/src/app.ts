@@ -194,7 +194,7 @@ import {
 import { salesRoutes } from './routes/sales';
 import { getSalesDocuments, getSalesDocumentsExport } from './routes/sales-documents';
 import { SALES_DOCUMENTS_READ } from './core/sales-documents/list';
-import { correctBottled, disposeBottled, stockBalances, stockFiscalBalances, stockInspection, stockMoves, stockWarehouses, unlabeledBottles } from './routes/stock';
+import { correctBottled, disposeBottled, stockAdjustment, stockBalances, stockFiscalBalances, stockInspection, stockMoves, stockWarehouses, unlabeledBottles } from './routes/stock';
 import { putValuationSettings, stockValuation, valuationSettings } from './routes/stock-valuation';
 import { listRegulatoryObligations, postSyncObligations } from './routes/regulatory-obligations';
 import {
@@ -708,6 +708,13 @@ export function createApp(deps: AppDeps) {
     })
     .use(catalogRoutes(guardDeps))
     // Existencias (stock): saldos, informe, movimientos y aforos.
+    .post('/v1/stock/adjustments', async ({ request, set }) => {
+      const created = await stockAdjustment(deps.writer, request);
+      set.status = 201;
+      return created;
+    }, {
+      beforeHandle: requirePermission(guardDeps, 'inventory.count'),
+    })
     .get('/v1/stock/balances', ({ request }) => stockBalances(deps.writer, request), {
       beforeHandle: requirePermission(guardDeps, 'inventory.read'),
     })

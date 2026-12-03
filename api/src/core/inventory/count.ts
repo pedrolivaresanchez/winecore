@@ -364,7 +364,12 @@ function collectFiscal(counted: readonly CountLine[]): FiscalBucket[] {
     const excise = parseExcise(line.excise_product_key);
     const abv = parseAbv(line.abv_pct);
     const nc = parseNc(line.nc_code);
-    const key = fiscalKey(warehouse, productClass, excise);
+    // Envasado: una clave por producto. Varios vinos embotellados comparten la
+    // clave de impuesto del depósito; agruparlos impedía cerrar el aforo y, si
+    // se hubiera publicado, habría dado de baja el resto del mayor.
+    const key = productClass === "packaged"
+      ? [warehouse, productClass, excise ?? "", line.product_id ?? ""].join(KEY_SEP)
+      : fiscalKey(warehouse, productClass, excise);
     const existing = buckets.get(key);
     if (!existing) {
       const created: FiscalBucket = {
@@ -621,9 +626,9 @@ function planFiscal(book: readonly FiscalMove[], counted: readonly CountLine[], 
     physical_date: null,
   };
   for (const bucket of collectFiscal(counted)) {
-    const current = balances.get(fiscalKey(bucket.tax_warehouse_id, bucket.product_class, bucket.excise_product_key));
-    const volume = subtract(bucket.volume, current?.volume_ml ?? 0, "La diferencia de volumen fiscal no es entera.");
-    const units = subtract(bucket.units, current?.units ?? 0, "La diferencia de unidades fiscales no es entera.");
+    const current = fiscalPosition(book, balances, bucket, ctx.fiscal_date);
+    const volume = subtract(bucket.volume, current.volume, "La diferencia de volumen fiscal no es entera.");
+    const units = subtract(bucket.units, current.units, "La diferencia de unidades fiscales no es entera.");
     if (volume === 0 && units === 0) continue;
     const reason = joinReasons(bucket.reasons, bucket.missingReason);
     const moveType = volume > 0 ? "regularization_in" : "regularization_out";
@@ -637,6 +642,31 @@ function planFiscal(book: readonly FiscalMove[], counted: readonly CountLine[], 
   return drafts;
 }
 
+function fiscalPosition(
+  book: readonly FiscalMove[],
+  balances: ReadonlyMap<string, { volume_ml: number; units: number }>,
+  bucket: FiscalBucket,
+  at: string,
+): { volume: number; units: number } {
+  if (bucket.product_class !== "packaged") {
+    const current = balances.get(fiscalKey(bucket.tax_warehouse_id, bucket.product_class, bucket.excise_product_key));
+    return { volume: current?.volume_ml ?? 0, units: current?.units ?? 0 };
+  }
+  const product = sole(bucket.productIds) ?? null;
+  let volume = 0;
+  let units = 0;
+  for (const move of book) {
+    if (move.fiscal_date > at) continue;
+    if (move.tax_warehouse_id !== bucket.tax_warehouse_id) continue;
+    if (move.product_class !== "packaged") continue;
+    if ((move.product_id ?? null) !== product) continue;
+    if ((move.excise_product_key ?? null) !== bucket.excise_product_key) continue;
+    volume += move.volume_ml;
+    units += move.units;
+  }
+  return { volume, units };
+}
+
 /**
  * Drafts that make the book equal the counted quantities for every completed
  * line. Physical drafts use `count_adjust_in` / `count_adjust_out`. Fiscal
@@ -644,10 +674,13 @@ function planFiscal(book: readonly FiscalMove[], counted: readonly CountLine[], 
  * the fiscal perimeter. Equal positions produce no draft. Posting still needs
  * approval `inventory_adjustment`.
  *
- * A posted count is complete for every fiscal key it names (tax warehouse,
- * product class, excise product key). The counted lines of that key are the
- * whole target, so book volume on the same key that was not on those lines is
- * written off. Keys the count does not name are left untouched.
+ * Granel: a posted count is complete for every fiscal key it names (tax
+ * warehouse, product class, excise product key). The counted lines of that
+ * key are the whole target, so book volume on the same key that was not on
+ * those lines is written off. Keys the count does not name are left untouched.
+ *
+ * Envasado: each product is adjusted on its own. Other products that share
+ * the tax warehouse and the excise key stay as they are.
  */
 export function planCountAdjustments(
   book: readonly StockMove[] | readonly FiscalMove[],

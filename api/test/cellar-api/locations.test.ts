@@ -128,6 +128,12 @@ describe('ubicaciones', () => {
       });
       expect(missing.status).toBe(422);
       expect(missing.body.code).toBe('WC_VALIDATION');
+
+      const cleared = await call(ctx, 'PATCH', '/v1/locations/BOD', { tax_warehouse_id: null });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body.tax_warehouse_id).toBeNull();
+      const again = await call(ctx, 'GET', '/v1/locations/BOD');
+      expect(again.body.tax_warehouse_id).toBeNull();
     } finally {
       await ctx.close();
     }
