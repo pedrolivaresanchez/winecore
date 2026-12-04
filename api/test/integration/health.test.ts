@@ -11,7 +11,7 @@ describe('GET /health', () => {
       expect(await response.json()).toEqual({
         status: 'ok',
         sha: 'testsha',
-        schema_version: '0056_simplified_invoice_series.sql',
+        schema_version: '0057_stock_adjustment.sql',
         db: 'local',
         writer: 'leader',
       });

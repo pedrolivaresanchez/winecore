@@ -16,7 +16,12 @@ import { startDeliveryAlertJob } from './jobs/delivery-alerts';
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const client = await openClient(config);
-  if (config.dbMode === 'local') await migrate(client);
+  // Local and Timbal: pending migrations run before the API serves traffic.
+  // 0057 (inventory.stock_adjustment) has to exist before an adjustment is posted.
+  const migrated = await migrate(client);
+  if (migrated.pending.length > 0) {
+    console.log(JSON.stringify({ level: 'info', component: 'migrate', applied: migrated.pending }));
+  }
   const writer = createWriter(client);
   installWriter(writer);
   try {
