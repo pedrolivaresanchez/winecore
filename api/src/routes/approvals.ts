@@ -17,6 +17,7 @@ import { sql } from '../core/db/sql';
 import type { Actor } from '../core/db/writer';
 import { domainError } from '../core/errors';
 import { issueIntercompanyInvoice } from '../core/intercompany/settlement';
+import { postInventoryCount } from '../core/inventory/service/counts.service';
 import { noopApprovalHook, type SupplierInvoiceApprovalHook } from '../core/purchasing/approval';
 import { consumePurchaseApproval } from '../core/purchasing/invoice';
 import { activateRuleSet } from '../core/sales/rules';
@@ -172,6 +173,17 @@ export async function decideApproval(
       const found = subject[0];
       if (found && String(found.status) === 'approved') await activateRuleSet(tx, String(found.subject_id));
     });
+  }
+  if (body.decision === 'approve' && row.kind === 'inventory_adjustment') {
+    const subject = await deps.writer.read<{ subject_id: string; status: string }>(sql`
+      SELECT subject_id::VARCHAR AS subject_id, status
+      FROM ops.approval_request
+      WHERE id = CAST(${row.id} AS UUID)
+    `);
+    const found = subject[0];
+    if (found && found.status === 'approved' && found.subject_id) {
+      await postInventoryCount(deps.writer, userActor(request, user.id), found.subject_id);
+    }
   }
   if (body.decision === 'approve' && row.kind === 'intercompany_invoice_issue') {
     await deps.writer.withWrite(userActor(request, user.id), async (tx) => {

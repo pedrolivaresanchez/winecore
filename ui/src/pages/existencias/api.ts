@@ -5,6 +5,8 @@ export type ProductState = "grape" | "must" | "wine" | "packaged_unlabeled" | "p
 export type ProductClass = "bulk" | "bulk_wood" | "packaged";
 export type CountKind = "opening" | "periodic" | "inspection" | "spot";
 export type CountStatus = "draft" | "counting" | "review" | "approved" | "posted" | "cancelled";
+
+export type CountApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled" | "consumed";
 export type CountMethod = "dipstick" | "flowmeter" | "level_gauge" | "unit_count" | "weight" | "estimate";
 
 /**
@@ -162,6 +164,7 @@ export type InventoryCount = {
   location_codes: string[];
   status: CountStatus;
   approval_request_id: string | null;
+  approval_status?: CountApprovalStatus | null;
   signed_by: string | null;
   signed_by_name: string | null;
   signed_at: string | null;
@@ -327,6 +330,13 @@ export function requestCountPosting(id: string, idempotencyKey: string) {
     method: "POST",
     body: "{}",
     headers: { "Idempotency-Key": idempotencyKey },
+  });
+}
+
+export function postCount(id: string) {
+  return api<InventoryCount>(`/v1/inventory-counts/${id}/post`, {
+    method: "POST",
+    body: "{}",
   });
 }
 

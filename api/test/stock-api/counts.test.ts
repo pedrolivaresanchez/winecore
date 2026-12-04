@@ -276,7 +276,13 @@ describe('aforos', () => {
         SELECT status FROM inventory.inventory_count WHERE id = CAST(${locked.id} AS UUID)
       `);
       expect(status[0]?.status).toBe('review');
-      await expectDomain(postInventoryCount(ctx.writer, { ...actor, requestId: 'post-again' }, periodic.id), 'WC_VALIDATION');
+      const stockPosted = await countTable(ctx.writer, 'inventory.stock_move');
+      const fiscalPosted = await countTable(ctx.writer, 'inventory.fiscal_move');
+      const repeated = await postInventoryCount(ctx.writer, { ...actor, requestId: 'post-again' }, periodic.id);
+      expect(repeated.status).toBe('posted');
+      expect(repeated.physical_move_ids.length).toBeGreaterThan(0);
+      expect(await countTable(ctx.writer, 'inventory.stock_move')).toBe(stockPosted);
+      expect(await countTable(ctx.writer, 'inventory.fiscal_move')).toBe(fiscalPosted);
     } finally {
       await ctx.close();
     }

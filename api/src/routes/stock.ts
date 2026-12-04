@@ -11,8 +11,13 @@ import {
 } from '../core/inventory/service/stock.service';
 import { unlabeledMap, warehouseLayout } from '../core/inventory/bottled-layout';
 import { correctPlacement, disposePlacement } from '../core/inventory/bottled-ledger';
+import { postStockAdjustment } from '../core/inventory/service/adjustment';
 import { actorFrom, readJson } from './stock-http';
 import { balanceQuery, fiscalQuery, formatOf, moveQuery } from './stock-http';
+
+export async function stockAdjustment(writer: Writer, request: Request) {
+  return postStockAdjustment(writer, actorFrom(request), await readJson(request));
+}
 
 export async function stockBalances(writer: Writer, request: Request) {
   return listBalances(writer, balanceQuery(request, 100));

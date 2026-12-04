@@ -18,6 +18,7 @@ import { ListFrame } from '@/pages/existencias/components/ListFrame'
 import { readCountCache } from '@/pages/existencias/count-cache'
 import { filterCounts } from '@/pages/existencias/filters'
 import { GRID_LABELS } from '@/pages/existencias/grid'
+import { countPostingState, countStatusText } from '@/pages/existencias/count-posting'
 import { COUNT_KINDS, countKindLabel, countStatusLabel, ownerLabel } from '@/pages/existencias/labels'
 import { assignParams } from '@/pages/existencias/query'
 import { useHiddenColumns } from '@/pages/existencias/use-hidden'
@@ -51,12 +52,13 @@ const FILTERS: FilterDef[] = [
   },
 ]
 
-function pendingApproval(row: InventoryCount): boolean {
-  return Boolean(row.approval_request_id && row.status !== 'posted' && row.status !== 'approved')
-}
-
 function statusText(row: InventoryCount): string {
-  return pendingApproval(row) ? copy.stock.pendingApproval : countStatusLabel(row.status)
+  return countStatusText(row, {
+    pending: copy.stock.pendingApproval,
+    ready: copy.stock.readyToPost,
+    rejected: copy.stock.rejectedApproval,
+    status: countStatusLabel(row.status),
+  })
 }
 
 const COLUMN_IDS = ['number', 'kind', 'when', 'status', 'locations', 'entity', 'differences'] as const
@@ -117,7 +119,11 @@ export function CountsPage({ me }: { me: Me }) {
         id: 'status',
         header: COLUMN_LABELS.status,
         filterValue: statusText,
-        cell: (row) => <StatusPill tone={pendingApproval(row) ? 'warning' : statusTone(row.status)}>{statusText(row)}</StatusPill>,
+        cell: (row) => {
+          const posting = countPostingState(row)
+          const tone = posting.readyToPost ? statusTone('approved') : posting.pending ? 'warning' : row.approval_status === 'rejected' ? statusTone('rejected') : statusTone(row.status)
+          return <StatusPill tone={tone}>{statusText(row)}</StatusPill>
+        },
       },
       { id: 'locations', header: COLUMN_LABELS.locations, cell: (row) => row.location_codes.join(', ') || '—' },
       {

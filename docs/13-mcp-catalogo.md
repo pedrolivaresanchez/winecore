@@ -1,6 +1,6 @@
 # 13 · Catálogo de herramientas MCP
 
-> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 447 herramientas, 218 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
+> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 449 herramientas, 220 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
 
 ## Sistema y búsqueda (15)
 
@@ -266,7 +266,7 @@
 | `purchasing_expenses_export_csv` | lectura | Libro de facturas recibidas (CSV) |
 | `purchasing_expenses_list` | lectura | Gastos |
 
-## Stock, aforos y ubicaciones (27)
+## Stock, aforos y ubicaciones (29)
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
@@ -276,6 +276,7 @@
 | `inventory_count_get` | lectura | Ficha del aforo |
 | `inventory_count_holder_line_add_prepare` / `_commit` | escritura | Contar un nicho o jaulón en el aforo |
 | `inventory_count_lines_save_prepare` / `_commit` | escritura | Anotar lo contado en el aforo |
+| `inventory_count_post_prepare` / `_commit` | escritura | Contabilizar el aforo |
 | `inventory_count_posting_request_prepare` / `_commit` | escritura | Pedir la contabilización del aforo |
 | `inventory_counts_list` | lectura | Aforos |
 | `inventory_fiscal_balances_list` | lectura | Existencias fiscales |
@@ -290,6 +291,7 @@
 | `inventory_materials_stock_list` | lectura | Existencias de materiales de envasado |
 | `inventory_movements_list` | lectura | Movimientos |
 | `inventory_reconcile_physical_fiscal` | lectura | Cuadre físico y fiscal |
+| `inventory_stock_adjust_prepare` / `_commit` | escritura | Ajustar existencias a mano |
 | `inventory_stock_at` | lectura | Stock a una fecha |
 | `inventory_stock_balances_list` | lectura | Existencias físicas |
 | `inventory_stock_moves_list` | lectura | Movimientos de stock |

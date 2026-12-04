@@ -240,11 +240,29 @@ export const inventoryRestTools: readonly AnyTool[] = [
     module: "inventory",
     scope: "inventory.count",
     title: "Pedir la contabilización del aforo",
-    description: "Pide la aprobación para contabilizar un aforo en revisión. Al aprobarse se regularizan las existencias físicas y fiscales con las diferencias; hasta entonces no cambia nada.",
+    description: "Pide la aprobación para contabilizar un aforo en revisión. Al aprobarse se regularizan las existencias físicas y, si el plan las trae, las fiscales; hasta entonces no cambia nada. Si quedó aprobada sin contabilizar, inventory_count_post la contabiliza.",
     input: z.object({ id }).strict(),
     route: "POST /v1/inventory-counts/:id/post-request",
     current: { route: "GET /v1/inventory-counts/:id" },
     summary: (_input, current) => `Pedir la aprobación para contabilizar el aforo${countLabel(current)}: al aprobarse se ajustan las existencias físicas y fiscales con sus diferencias. ¿Confirmas?`,
+    web: countLink,
+  }),
+  defineRestWrite({
+    name: "inventory_count_post",
+    module: "inventory",
+    scope: "inventory.count",
+    title: "Contabilizar el aforo",
+    description: "Contabiliza un aforo cuya aprobación de ajuste ya está aprobada. Escribe los movimientos físicos y, si el plan los trae, los fiscales, exactamente una vez, y deja el aforo contabilizado. Si ya está contabilizado, devuelve esos movimientos sin repetirlos. Un aforo que no está aprobado no se contabiliza.",
+    input: z.object({ id }).strict(),
+    route: "POST /v1/inventory-counts/:id/post",
+    current: { route: "GET /v1/inventory-counts/:id" },
+    summary: (_input, current) => {
+      const status = typeof current === "object" && current !== null ? (current as { status?: unknown }).status : null;
+      if (status === "posted") {
+        return `El aforo${countLabel(current)} ya está contabilizado: no se volverá a mover el stock. ¿Confirmas?`;
+      }
+      return `Contabilizar el aforo${countLabel(current)}: registra una sola vez los ajustes físicos y fiscales ya aprobados. ¿Confirmas?`;
+    },
     web: countLink,
   }),
   defineRestRead({
@@ -382,6 +400,25 @@ export const inventoryRestTools: readonly AnyTool[] = [
     }).strict(),
     route: "POST /v1/materials/receipts",
     summary: (input) => `Registrar la entrada de ${input.qty_units} unidades de material con fecha ${input.occurred_at}. ¿Confirmas?`,
+    web: () => "/stock",
+  }),
+  defineRestWrite({
+    name: "inventory_stock_adjust",
+    module: "inventory",
+    scope: "inventory.count",
+    title: "Ajustar existencias a mano",
+    description: "Suma o resta unidades de un producto en una ubicación y se anota al momento en el libro físico. Si la ubicación está en un depósito fiscal, regulariza solo ese producto; no da de baja el resto del mayor. El motivo es obligatorio y queda en la auditoría.",
+    input: z.object({
+      product_id: id,
+      lot_id: id.nullable().optional().describe("Obligatorio si el producto exige lote"),
+      location_id: id,
+      owner_entity_id: entity.describe("Sociedad propietaria: PO, CVPO o su id"),
+      qty_units: z.number().int().min(-1_000_000_000).max(1_000_000_000).refine((value) => value !== 0, "Distinto de cero").describe("Positivo entra, negativo sale"),
+      reason: z.string().trim().min(3).max(500),
+      occurred_at: dayOrInstant,
+    }).strict(),
+    route: "POST /v1/stock/adjustments",
+    summary: (input) => `Ajustar ${input.qty_units} ud el ${input.occurred_at}. Motivo: ${input.reason}. Solo ese producto, sin tocar el resto del depósito. ¿Confirmas?`,
     web: () => "/stock",
   }),
   defineRestRead({

@@ -20,12 +20,14 @@ import { QrScanField } from '@/pages/existencias/components/QrScanField'
 import { cachedCount, rememberCount } from '@/pages/existencias/count-cache'
 import {
   closeCount,
+  postCount,
   requestCountPosting,
   saveCountLines,
   type CountLine,
   type CountLineInput,
   type InventoryCount,
 } from '@/pages/existencias/api'
+import { countPostingState, countStatusText } from '@/pages/existencias/count-posting'
 import { explainStockError } from '@/pages/existencias/explain'
 import { lineGap } from '@/pages/existencias/filters'
 import { countKindLabel, countStatusLabel, countStatusTone, isPackaged, ownerLabel } from '@/pages/existencias/labels'
@@ -124,7 +126,9 @@ function screenOf(count: InventoryCount): string {
     return gap != null && gap !== 0
   })
   if (count.kind === 'opening') return 'aforo-arranque'
-  if (count.approval_request_id && count.status !== 'posted' && count.status !== 'approved') return 'aforo-aprobacion'
+  const posting = countPostingState(count)
+  if (posting.readyToPost) return 'aforo-contabilizar'
+  if (posting.pending) return 'aforo-aprobacion'
   if (diffs) return 'aforo-diferencias'
   return 'aforo'
 }
@@ -179,9 +183,10 @@ function Loaded({
   const [scan, setScan] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<'close' | 'post' | null>(null)
+  const [dialog, setDialog] = useState<'close' | 'post' | 'commit' | null>(null)
   const canCount = allows(me, 'inventory.count')
   const lines = useMemo(() => count.lines ?? [], [count.lines])
+  const posting = countPostingState(count)
 
   const lineSignature = lines.map((line) => `${line.id}:${line.counted_volume_ml}:${line.counted_qty_units}:${line.method ?? ''}`).join('|')
 
@@ -209,9 +214,8 @@ function Loaded({
   }, [lines, scan])
 
   const errors = useMemo(() => capacityErrors(lines, drafts), [drafts, lines])
-  const pendingApproval = Boolean(count.approval_request_id && count.status !== 'posted' && count.status !== 'approved')
-  const volumesEditable = Boolean(canCount && (count.status === 'draft' || count.status === 'counting') && !pendingApproval)
-  const reasonsEditable = Boolean(canCount && (count.status === 'draft' || count.status === 'counting' || count.status === 'review') && !pendingApproval)
+  const volumesEditable = Boolean(canCount && (count.status === 'draft' || count.status === 'counting') && !posting.locked)
+  const reasonsEditable = Boolean(canCount && (count.status === 'draft' || count.status === 'counting' || count.status === 'review') && !posting.locked)
   const diffs = diffSummary(lines)
 
   function patchDraft(lineId: string, patch: Partial<LineDraft>) {
@@ -272,6 +276,22 @@ function Loaded({
     }
   }
 
+  async function confirmCommit() {
+    setDialog(null)
+    setBusy(true)
+    setActionError(null)
+    try {
+      const posted = await postCount(count.id)
+      toast(copy.stock.postCountToast)
+      keep(posted)
+    } catch (error: unknown) {
+      const apiError = error instanceof ApiError ? error : new ApiError(0, 'WC_ERROR', copy.error.load)
+      setActionError(explainStockError(apiError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function confirmPost() {
     setDialog(null)
     const reasons = missingReasons(lines, drafts)
@@ -319,6 +339,11 @@ function Loaded({
                 {copy.stock.requestPost}
               </Button>
             ) : null}
+            {posting.readyToPost ? (
+              <Button type="button" variant="primary" size="sm" loading={busy} onClick={() => setDialog('commit')}>
+                {copy.stock.postCount}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -331,8 +356,13 @@ function Loaded({
             </p>
           </header>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={pendingApproval ? 'warning' : countStatusTone(count.status)} size="sm">
-              {pendingApproval ? copy.stock.pendingApproval : countStatusLabel(count.status)}
+            <Badge tone={posting.pending ? 'warning' : posting.readyToPost ? countStatusTone('approved') : countStatusTone(count.status)} size="sm">
+              {countStatusText(count, {
+                pending: copy.stock.pendingApproval,
+                ready: copy.stock.readyToPost,
+                rejected: copy.stock.rejectedApproval,
+                status: countStatusLabel(count.status),
+              })}
             </Badge>
             {count.location_codes.map((code) => (
               <Badge key={code} tone="neutral" size="sm">
@@ -355,12 +385,17 @@ function Loaded({
             ))}
           </div>
           {count.kind === 'opening' ? <Alert tone="info">{copy.stock.openingNotice}</Alert> : null}
-          {pendingApproval && count.approval_request_id ? (
+          {posting.pending && count.approval_request_id ? (
             <Alert tone="warning">
               <p>{copy.stock.pendingApprovalHint}</p>
               <Button type="button" variant="secondary" size="sm" className="mt-2" onClick={() => navigate(`/aprobaciones/${count.approval_request_id}`)}>
                 {copy.stock.seeRequest}
               </Button>
+            </Alert>
+          ) : null}
+          {posting.readyToPost ? (
+            <Alert tone="info">
+              <p>{copy.stock.readyToPostHint}</p>
             </Alert>
           ) : null}
           {syncPending ? (
@@ -420,6 +455,15 @@ function Loaded({
         confirmLabel={copy.stock.askApproval}
         busy={busy}
         onConfirm={() => void confirmPost()}
+        onClose={() => setDialog(null)}
+      />
+      <ConfirmDialog
+        open={dialog === 'commit'}
+        title={copy.stock.postCountTitle}
+        body={copy.stock.postCountBody}
+        confirmLabel={copy.stock.postCount}
+        busy={busy}
+        onConfirm={() => void confirmCommit()}
         onClose={() => setDialog(null)}
       />
     </div>

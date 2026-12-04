@@ -134,9 +134,9 @@ export async function patchLocation(writer: Writer, request: Request, code: stri
     const sets = [
       sql`name = ${next.name}`,
       sql`kind = ${next.kind}`,
-      sql`tax_warehouse_id = CAST(${next.tax_warehouse_id} AS UUID)`,
-      sql`operator_contact_id = CAST(${next.operator_contact_id} AS UUID)`,
-      sql`controlling_entity_id = CAST(${next.controlling_entity_id} AS UUID)`,
+      assignUuid('tax_warehouse_id', next.tax_warehouse_id),
+      assignUuid('operator_contact_id', next.operator_contact_id),
+      assignUuid('controlling_entity_id', next.controlling_entity_id),
       sql`address = ${next.address === null ? null : sql.json(next.address)}`,
       sql`is_virtual = ${next.is_virtual}`,
       sql`is_active = ${next.is_active}`,
@@ -209,6 +209,11 @@ function parsePatch(body: Record<string, unknown>): Partial<LocationDraft> & { i
   if (active !== undefined) patch.is_active = active;
   if (Object.keys(patch).length === 0) invalid({ body: 'No hay cambios' });
   return patch;
+}
+
+function assignUuid(column: 'tax_warehouse_id' | 'operator_contact_id' | 'controlling_entity_id', value: string | null): string {
+  if (value === null) return `${column} = NULL`;
+  return sql`${sql.raw(column)} = CAST(${value} AS UUID)`;
 }
 
 function assertShape(row: {

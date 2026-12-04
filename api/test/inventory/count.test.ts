@@ -10,6 +10,7 @@ import {
   LOT2,
   PO,
   PROD,
+  PROD2,
   V1,
   V2,
   V3,
@@ -316,6 +317,73 @@ describe("planCountAdjustments", () => {
     );
     expect(blocked.code).toBe("WC_VALIDATION");
     expect(blocked.message).toContain("volumen");
+  });
+
+  it("varios envasados del mismo depósito se ajustan por producto y no dan de baja al resto", () => {
+    const book = [
+      fiscalMove({
+        product_class: "packaged",
+        product_id: PROD,
+        lot_id: LOT1,
+        excise_product_key: "B075-TINTO",
+        volume_ml: 7_500,
+        units: 10,
+      }),
+      fiscalMove({
+        product_class: "packaged",
+        product_id: PROD2,
+        lot_id: LOT2,
+        excise_product_key: "B075-TINTO",
+        volume_ml: 15_000,
+        units: 20,
+        source_id: id(0x91),
+      }),
+    ];
+    const drafts = planCountAdjustments(
+      book,
+      [
+        countLine({
+          id: id(0x92),
+          vessel_id: null,
+          product_id: PROD,
+          lot_id: LOT1,
+          product_state: "packaged_labeled",
+          counted_qty_units: 36,
+          counted_volume_ml: 27_000,
+          nominal_volume_ml: 750,
+          tax_warehouse_id: WH,
+          product_class: "packaged",
+          excise_product_key: "B075-TINTO",
+          difference_reason: "Entrada en Nacex",
+          method: "unit_count",
+        }),
+        countLine({
+          id: id(0x93),
+          vessel_id: null,
+          product_id: PROD2,
+          lot_id: LOT2,
+          product_state: "packaged_labeled",
+          counted_qty_units: 20,
+          counted_volume_ml: 15_000,
+          nominal_volume_ml: 750,
+          tax_warehouse_id: WH,
+          product_class: "packaged",
+          excise_product_key: "B075-TINTO",
+          difference_reason: "Sin diferencia",
+          method: "unit_count",
+        }),
+      ],
+      fiscalCtx(),
+    );
+    expect(drafts).toHaveLength(1);
+    if (!drafts[0] || !isFiscalMove(drafts[0].move)) throw new Error("fiscal");
+    expect(drafts[0].move.product_id).toBe(PROD);
+    expect(drafts[0].move.move_type).toBe("regularization_in");
+    expect(drafts[0].move.units).toBe(26);
+    expect(drafts[0].move.volume_ml).toBe(19_500);
+    const after = fiscalBalanceAt([...book, ...fiscalDrafts(drafts)], "2027-06-20", FISCAL_LEDGER_KEYS);
+    expect(after.find((row) => row.excise_product_key === "B075-TINTO")?.volume_ml).toBe(7_500 + 15_000 + 19_500);
+    expect(after.find((row) => row.excise_product_key === "B075-TINTO")?.units).toBe(10 + 20 + 26);
   });
 });
 

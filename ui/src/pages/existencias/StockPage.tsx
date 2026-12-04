@@ -15,6 +15,7 @@ import { balanceKey, balancesPath, fiscalBalancesPath, materialsStockPath, owner
 import { BookControl } from '@/pages/existencias/components/BookControl'
 import { ColumnMenu } from '@/pages/existencias/components/ColumnMenu'
 import { ListFrame } from '@/pages/existencias/components/ListFrame'
+import { StockAdjust } from '@/pages/existencias/StockAdjust'
 import { StockPreview } from '@/pages/existencias/components/StockPreview'
 import { useCatalog } from '@/pages/existencias/catalog'
 import { filterBalances, filterFiscal } from '@/pages/existencias/filters'
@@ -144,6 +145,7 @@ export function StockPage({ me }: { me: Me }) {
     ...(phone ? PHONE_WIDTHS : {}),
   })
   const [materialsOn, setMaterialsOn] = useState(false)
+  const [adjusting, setAdjusting] = useState(false)
   const [materialRows, setMaterialRows] = useState<MaterialRow[]>([])
   const [materialLoading, setMaterialLoading] = useState(false)
   const hiddenPhysical = useHiddenColumns('winecore.columns.stock', COLUMN_IDS, phone ? PHONE_PHYSICAL_HIDDEN : ['owner'])
@@ -413,6 +415,9 @@ export function StockPage({ me }: { me: Me }) {
           </Button>
           {canCount ? (
             <>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setAdjusting(true)}>
+                {copy.stock.adjust}
+              </Button>
               <Button type="button" variant="primary" size="sm" onClick={() => navigate('/stock/aforos/nuevo')}>
                 {copy.stock.startCount}
               </Button>
@@ -510,6 +515,16 @@ export function StockPage({ me }: { me: Me }) {
         />
       }
     >
+      <StockAdjust
+        open={adjusting}
+        catalog={catalog}
+        onClose={() => setAdjusting(false)}
+        onSaved={() => {
+          setAdjusting(false)
+          toast(copy.stock.adjustSaved)
+          reload()
+        }}
+      />
       {before ? (
         <div className="flex min-h-0 flex-1 items-center justify-center">
           <EmptyState
