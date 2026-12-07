@@ -14,6 +14,7 @@ import {
   nativeDeliveryNoteStatus,
   nativeInvoiceBase,
   NOT_COUNTED,
+  PURCHASE_NOT_BOOKED,
   quoteStatusSql,
   RECEIVABLE,
   statusesOf,
@@ -163,8 +164,13 @@ export async function listSalesDocuments(
   const originOk = query.kind === 'invoice' && query.direction !== 'sale' ? `(origin = 'winecore' AND ${askedOrigin})` : askedOrigin;
   const entityOk = query.entity ? sql`entity_code = ${query.entity}` : 'TRUE';
   const statusOk = query.statuses.length > 0 ? `status IN (${query.statuses.map((status) => sql`${status}`).join(', ')})` : 'TRUE';
-  const counted = `status NOT IN (${NOT_COUNTED.map((status) => sql`${status}`).join(', ')})`;
-  const receivable = `status IN (${RECEIVABLE.map((status) => sql`${status}`).join(', ')})`;
+  // Libro de gastos: el pie suma solo lo registrado. Un borrador o un gasto por aprobar aún no
+  // está en el libro de recibidas, y un abono aprobado (pendiente negativo) resta de lo que se debe.
+  const purchases = query.kind === 'invoice' && query.direction === 'purchase';
+  const uncounted = purchases ? [...NOT_COUNTED, ...PURCHASE_NOT_BOOKED] : NOT_COUNTED;
+  const counted = `status NOT IN (${uncounted.map((status) => sql`${status}`).join(', ')})`;
+  const receivableList = `status IN (${RECEIVABLE.map((status) => sql`${status}`).join(', ')})`;
+  const receivable = purchases ? `(${receivableList} OR (status = 'issued' AND pending < 0))` : receivableList;
 
   const [listed, stats] = await Promise.all([
     writer.read<Record<string, unknown>>(`

@@ -93,6 +93,9 @@ export function statusLabel(kind: DocumentKind, status: string, direction: Direc
  */
 export const NOT_COUNTED: readonly string[] = ['void', 'voided', 'annulled', 'discarded', 'cancelled', 'rejected'];
 
+/** En Gastos, lo que aún no está en el libro de recibidas (borrador y pendiente de aprobar) no suma en el pie. */
+export const PURCHASE_NOT_BOOKED: readonly string[] = ['draft', 'pending_approval'];
+
 /** Estados con importe por cobrar (o por pagar). */
 export const RECEIVABLE: readonly string[] = ['pending', 'partial', 'overdue'];
 

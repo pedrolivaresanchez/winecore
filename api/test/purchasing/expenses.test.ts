@@ -565,6 +565,70 @@ describe('gastos', () => {
     }
   });
 
+  it('aprueba un abono recibido y el pie de Gastos suma solo lo registrado', async () => {
+    const ctx = await createTestApp();
+    try {
+      await supplier(ctx);
+      const pending = await json(await capture(ctx, facturae({
+        number: 'F-2027-501',
+        issue: '2027-03-01',
+        buyer: CVPO,
+        description: 'Metabisulfito de potasio',
+        base: '100.00',
+        rate: '21.00',
+        quota: '21.00',
+        total: '121.00',
+      }), 'captura-abono-0001'));
+      const credit = await json(await capture(ctx, facturae({
+        number: 'AB-2027-502',
+        issue: '2027-03-05',
+        buyer: CVPO,
+        description: 'Abono de metabisulfito de potasio',
+        quantity: '-1.000',
+        price: '40.00',
+        base: '-40.00',
+        rate: '21.00',
+        quota: '-8.40',
+        total: '-48.40',
+      }), 'captura-abono-0002'));
+      expect(credit.status).toBe('captured');
+      expect(credit.total).toBe('-48.40');
+      const draft = await json(await capture(ctx, facturae({
+        number: 'F-2027-503',
+        issue: '2027-03-06',
+        buyer: CVPO,
+        description: 'Metabisulfito de potasio',
+        base: '10.00',
+        rate: '21.00',
+        quota: '2.10',
+        total: '12.10',
+      }), 'captura-abono-0003'));
+      expect(draft.status).toBe('captured');
+
+      for (const expense of [pending, credit]) {
+        const validated = await post(ctx, `/v1/supplier-invoices/${String(expense.id)}/validate`, String(expense.updated_at), ADMIN);
+        expect(validated.status).toBe(200);
+        const body = await json(validated);
+        const approved = await json(await post(ctx, `/v1/supplier-invoices/${String(expense.id)}/approve`, String(body.updated_at)));
+        expect(approved.status).toBe('approved');
+      }
+
+      const list = await json(await ctx.app.handle(new Request(
+        'http://localhost/v1/sales-documents?kind=invoice&direction=purchase',
+        { headers: { 'X-Dev-User': ADMIN } },
+      )));
+      const items = list.items as { number: string; status: string; pending: string | null }[];
+      const byNumber = (n: string) => items.find((item) => item.number === n);
+      expect(byNumber('AB-2027-502')).toMatchObject({ status: 'issued', pending: '-48.40' });
+      expect(byNumber('F-2027-501')).toMatchObject({ status: 'pending', pending: '121.00' });
+      expect(byNumber('F-2027-503')).toMatchObject({ status: 'draft' });
+      // El borrador (12,10 €) no suma; el abono resta de lo que se debe.
+      expect(list.totals).toEqual({ base: '60.00', amount: '72.60', pending: '72.60' });
+    } finally {
+      await ctx.close();
+    }
+  });
+
   it('si el gancho de aprobación falla, el gasto sigue validado', async () => {
     const ctx = await createTestApp({
       approvalHook: {

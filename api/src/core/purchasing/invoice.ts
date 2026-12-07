@@ -1102,8 +1102,8 @@ async function assertReady(tx: Tx, invoice: InvoiceJson): Promise<void> {
   if (!invoice.accounting_date && !invoice.issue_date) fields.accounting_date = 'La fecha contable es obligatoria';
   if (!invoice.category_code) fields.category_code = 'La categoría de gasto es obligatoria';
   if (invoice.currency !== 'EUR') fields.currency = 'La moneda debe ser EUR';
+  // Un abono recibido (rectificativa del proveedor) lleva el total en negativo y se registra igual.
   if (!invoice.total) fields.total = 'El total es obligatorio';
-  else if (dec(invoice.total).lt(0)) fields.total = 'El total no puede ser negativo';
   if (invoice.lines.length === 0) fields.lines = 'Hace falta al menos una línea';
   else if (!invoice.totals_ok) fields.lines = 'La suma de las líneas no cuadra con el total (± 0,01 €)';
   if (invoice.supplier_id) {
