@@ -49,6 +49,10 @@ export type Expense = {
   withholding_total: string
   total: string | null
   payment_method: string | null
+  /** Lo pagado al proveedor (pagos registrados). Puede faltar en respuestas antiguas. */
+  amount_paid?: string | null
+  /** unpaid | partially_paid | paid */
+  payment_status?: string | null
   notes: string | null
   ocr_confidence: number
   confidence: Partial<Record<ConfidenceKey, number>>

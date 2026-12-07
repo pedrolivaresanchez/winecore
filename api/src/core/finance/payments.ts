@@ -122,6 +122,8 @@ export async function listPayments(writer: Writer, user: UserCtx, request: Reque
   if (counterparty) parseUuid(counterparty, 'counterparty_id');
   const invoiceId = url.searchParams.get('invoice_id')?.trim() || null;
   if (invoiceId) parseUuid(invoiceId, 'invoice_id');
+  const supplierInvoiceId = url.searchParams.get('supplier_invoice_id')?.trim() || null;
+  if (supplierInvoiceId) parseUuid(supplierInvoiceId, 'supplier_invoice_id');
   const limit = limitOf(url.searchParams.get('limit'));
   const cursor = decodeCursor(url.searchParams.get('cursor'));
   const scope = entityScope(user, 'finance.read');
@@ -148,6 +150,14 @@ export async function listPayments(writer: Writer, user: UserCtx, request: Reque
       WHERE a.payment_id = p.id
         AND a.target_table = 'billing.invoice'
         AND a.target_id = CAST(${invoiceId} AS UUID)
+    )`);
+  }
+  if (supplierInvoiceId) {
+    filters.push(sql`EXISTS (
+      SELECT 1 FROM finance.payment_allocation a
+      WHERE a.payment_id = p.id
+        AND a.target_table = 'purchasing.supplier_invoice'
+        AND a.target_id = CAST(${supplierInvoiceId} AS UUID)
     )`);
   }
   const where = filters.join(' AND ');

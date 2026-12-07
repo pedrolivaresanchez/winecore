@@ -66,6 +66,9 @@ export type InvoiceJson = {
   withholding_total: string;
   total: string | null;
   payment_method: string | null;
+  /** Lo pagado al proveedor (suma de los pagos registrados) y su estado de pago. */
+  amount_paid: string;
+  payment_status: string;
   notes: string | null;
   ocr_confidence: number;
   confidence: ConfidenceMap;
@@ -282,6 +285,8 @@ function viewOf(loaded: Loaded): InvoiceJson {
     withholding_total: withholding,
     total,
     payment_method: text(row.payment_method),
+    amount_paid: moneyText(row.amount_paid) ?? '0.00',
+    payment_status: text(row.payment_status) ?? 'unpaid',
     notes: text(row.notes),
     ocr_confidence: Number.isFinite(overall) ? overall : 0,
     confidence,
@@ -706,6 +711,8 @@ function memoryView(input: {
     withholding_total: input.extraction.withholding_total,
     total: input.extraction.total,
     payment_method: input.extraction.payment_method,
+    amount_paid: '0.00',
+    payment_status: 'unpaid',
     notes: input.notes,
     ocr_confidence: input.extraction.overall,
     confidence: input.extraction.confidence,
