@@ -69,15 +69,109 @@ const TOTALS_AFTER_TABLE = 27.92;
 const TOTALS_STEP = 22.8;
 const NOTES_AFTER_TOTALS = 40.89;
 const NOTES_STEP = 13.27;
-const NOTES_TIGHT_GAP = 0.65;
-const NOTES_TIGHT_BLANK = 0.5;
 const LEGAL_AFTER_TOTALS = 26;
 const LEGAL_STEP = 12;
 
 const PAGE_NUMBER_BASELINE = 824.86;
-const CONTENT_BOTTOM = 798;
+/** Justo por encima del número de página (línea base 824,86, cuerpo 9 pt). */
+const CONTENT_BOTTOM = 812;
 const CONTINUATION_TOP = 84;
-const MIN_CONCEPT_WIDTH = 120;
+/**
+ * La columna del concepto de CVPO, en la plantilla de Holded, es estrecha y parte
+ * el nombre del vino en tres líneas. 236 pt dejan un nombre largo en una sola.
+ */
+const MIN_CONCEPT_WIDTH = 236;
+
+interface Rhythm {
+  refsGap: number;
+  refsStep: number;
+  afterRefs: number;
+  afterBox: number;
+  rowBase: number;
+  rowStep: number;
+  rowFirst: number;
+  headerHeight: number;
+  headerBaseline: number;
+  totalsGap: number;
+  totalsStep: number;
+  legalGap: number;
+  legalStep: number;
+  notesGap: number;
+  notesGapAfterLegal: number;
+  notesStep: number;
+  blankStep: number;
+  /** Pie en varias columnas cuando, si no, el documento no cabe en la hoja. */
+  packNotes: boolean;
+  noteSize: number;
+}
+
+/** Maqueta de Holded, para el documento que ya cabe holgado. */
+const REGULAR: Rhythm = {
+  refsGap: REFS_AFTER_BOX,
+  refsStep: REFS_STEP,
+  afterRefs: TABLE_AFTER_REFS,
+  afterBox: TABLE_AFTER_BOX,
+  rowBase: ROW_BASE,
+  rowStep: ROW_STEP,
+  rowFirst: ROW_FIRST_BASELINE,
+  headerHeight: HEADER_HEIGHT,
+  headerBaseline: HEADER_BASELINE,
+  totalsGap: TOTALS_AFTER_TABLE,
+  totalsStep: TOTALS_STEP,
+  legalGap: LEGAL_AFTER_TOTALS,
+  legalStep: LEGAL_STEP,
+  notesGap: NOTES_AFTER_TOTALS,
+  notesGapAfterLegal: 30,
+  notesStep: NOTES_STEP,
+  blankStep: NOTES_STEP,
+  packNotes: false,
+  noteSize: 10,
+};
+
+/**
+ * Misma tabla, pie más junto (vencimiento, IBAN, web y registro en menos altura).
+ * Se usa cuando el pie, con el aire de Holded, empujaría una línea a la hoja 2.
+ */
+const TIGHT_TAIL: Rhythm = {
+  ...REGULAR,
+  refsGap: 12,
+  refsStep: 11,
+  afterRefs: 10,
+  afterBox: 10,
+  totalsGap: 12,
+  totalsStep: 13,
+  legalGap: 8,
+  legalStep: 10.5,
+  notesGap: 8,
+  notesGapAfterLegal: 6,
+  notesStep: 11,
+  blankStep: 3.5,
+  packNotes: true,
+  noteSize: 9.5,
+};
+
+/** Tabla densa y pie junto: una factura de unas 15 líneas sigue en un A4. */
+const COMPACT: Rhythm = {
+  ...TIGHT_TAIL,
+  rowBase: 4.4,
+  rowStep: 9.7,
+  rowFirst: 9,
+  headerHeight: 16.5,
+  headerBaseline: 11,
+};
+
+interface NotePiece {
+  label: string | null;
+  text: string;
+  kind: 'blank' | 'text' | 'stack';
+}
+
+interface PlacedNote {
+  label: string | null;
+  text: string;
+  x: number;
+  dy: number;
+}
 
 export const INK = rgb(0, 0, 0);
 const MUTED = rgb(0.333, 0.333, 0.333);
@@ -172,6 +266,9 @@ export class HoldedSheet {
   private current: PDFPage;
   private continuationTitle = '';
   private gapBeforeNotes = NOTES_AFTER_TOTALS;
+  private rhythm: Rhythm = REGULAR;
+  /** El pie ya se midió: no se parte entre hojas. */
+  private keepTail = false;
   private tableColumns: readonly TableColumn[] = [];
   private tableWidths: number[] = [];
 
@@ -339,25 +436,52 @@ export class HoldedSheet {
 
   /** Referencias del cliente y de la rectificación: líneas sueltas, la primera en negrita. */
   references(lines: readonly string[]): void {
-    const wrapped = lines.flatMap((line) => this.wrap(line, 10, TABLE_RIGHT - MARGIN_X));
-    if (wrapped.length === 0) {
-      this.y += TABLE_AFTER_BOX;
-      return;
+    this.drawRefs(lines.flatMap((line) => this.wrap(line, 10, TABLE_RIGHT - MARGIN_X)));
+  }
+
+  /**
+   * Tabla, totales, menciones y pie. Elige el ritmo más holgado que quepa en
+   * lo que queda de hoja: el de Holded, el mismo con el pie junto, o la tabla
+   * densa. Si aun así no cabe, la tabla sigue en la hoja siguiente y el pie
+   * (vencimiento, IBAN, registro) va entero en la última.
+   */
+  compose(spec: {
+    references: readonly string[];
+    columns: readonly TableColumn[];
+    rows: readonly TableRow[];
+    totals: readonly TotalRow[];
+    legal: readonly string[];
+    notes: readonly NoteLine[];
+  }): void {
+    this.tableColumns = spec.columns;
+    this.tableWidths = this.fitColumns(spec.columns, spec.rows);
+    const refLines = spec.references.flatMap((line) => this.wrap(line, 10, TABLE_RIGHT - MARGIN_X));
+    const legal = spec.legal.flatMap((line) => this.wrap(line, 9, TABLE_RIGHT - MARGIN_X));
+    const piecesFor = (rhythm: Rhythm): NotePiece[] => this.notePieces(spec.notes, rhythm.noteSize);
+    const room = CONTENT_BOTTOM - this.y;
+    const cost = (rhythm: Rhythm): number => this.blockHeight(refLines, spec.rows, spec.totals, legal, piecesFor(rhythm), rhythm);
+    this.rhythm = cost(REGULAR) <= room ? REGULAR : cost(TIGHT_TAIL) <= room ? TIGHT_TAIL : COMPACT;
+    this.drawRefs(refLines);
+    this.table(spec.columns, spec.rows);
+    const tail = this.tailHeight(spec.totals, legal, piecesFor(this.rhythm), this.rhythm);
+    if (tail > 0 && this.y + tail > CONTENT_BOTTOM && tail <= CONTENT_BOTTOM - CONTINUATION_TOP) {
+      this.continuation();
     }
-    let baseline = this.y + REFS_AFTER_BOX;
-    wrapped.forEach((line, index) => {
-      if (index > 0) baseline += REFS_STEP;
-      this.text(line, MARGIN_X, baseline, { size: 10, font: index === 0 ? 'bold' : 'regular' });
-    });
-    this.y = baseline + TABLE_AFTER_REFS;
+    this.keepTail = true;
+    this.gapBeforeNotes = this.rhythm.notesGap;
+    if (spec.totals.length > 0) this.totals(spec.totals);
+    if (legal.length > 0) this.legal(legal);
+    this.notes(spec.notes);
+    this.keepTail = false;
   }
 
   table(columns: readonly TableColumn[], rows: readonly TableRow[]): void {
     this.tableColumns = columns;
     this.tableWidths = this.fitColumns(columns, rows);
+    const rhythm = this.rhythm;
     const first = rows[0];
     const firstHeight = first ? this.rowHeight(first) : 0;
-    this.ensure(HEADER_HEIGHT + firstHeight);
+    this.ensure(rhythm.headerHeight + firstHeight);
     this.tableHeader();
     for (const row of rows) {
       const height = this.rowHeight(row);
@@ -372,76 +496,65 @@ export class HoldedSheet {
   /** Totales en negrita alineados a la derecha. */
   totals(rows: readonly TotalRow[]): void {
     if (rows.length === 0) return;
-    const height = TOTALS_AFTER_TABLE + TOTALS_STEP * (rows.length - 1);
+    const rhythm = this.rhythm;
+    const height = rhythm.totalsGap + rhythm.totalsStep * (rows.length - 1);
     if (this.y + height > CONTENT_BOTTOM) {
       this.continuation();
       this.y -= 12;
     }
-    let baseline = this.y + TOTALS_AFTER_TABLE;
+    let baseline = this.y + rhythm.totalsGap;
     rows.forEach((row, index) => {
-      if (index > 0) baseline += TOTALS_STEP;
+      if (index > 0) baseline += rhythm.totalsStep;
       this.text(row.label, TOTALS_LABEL_RIGHT, baseline, { size: 9, font: 'bold', align: 'right' });
       this.text(row.value, TOTALS_VALUE_RIGHT, baseline, { size: 9, font: 'bold', align: 'right' });
     });
     this.y = baseline;
-    this.gapBeforeNotes = NOTES_AFTER_TOTALS;
+    this.gapBeforeNotes = rhythm.notesGap;
   }
 
   /** Menciones legales de una sola vez bajo los totales. */
   legal(lines: readonly string[]): void {
     const wrapped = lines.flatMap((line) => this.wrap(line, 9, TABLE_RIGHT - MARGIN_X));
     if (wrapped.length === 0) return;
-    let baseline = this.y + LEGAL_AFTER_TOTALS;
+    const rhythm = this.rhythm;
+    let baseline = this.y + rhythm.legalGap;
     wrapped.forEach((line, index) => {
-      if (index > 0) baseline += LEGAL_STEP;
-      if (baseline > CONTENT_BOTTOM) {
+      if (index > 0) baseline += rhythm.legalStep;
+      if (!this.keepTail && baseline > CONTENT_BOTTOM) {
         this.continuation();
         baseline = this.y + 10;
       }
       this.text(line, MARGIN_X, baseline, { size: 9 });
     });
     this.y = baseline;
-    this.gapBeforeNotes = 30;
+    this.gapBeforeNotes = rhythm.notesGapAfterLegal;
   }
 
   /** Notas del pie en cursiva. Una línea vacía deja un hueco. */
   notes(lines: readonly NoteLine[]): void {
-    const items: { label: string | null; text: string }[] = [];
-    for (const line of lines) {
-      if (typeof line === 'string') {
-        if (line.trim() === '') items.push({ label: null, text: '' });
-        else for (const part of this.wrap(line, 10, TABLE_RIGHT - MARGIN_X, 'italic')) items.push({ label: null, text: part });
-      } else {
-        items.push({ label: line.label, text: line.text });
-      }
-    }
-    while (items.length > 0 && items[items.length - 1]?.text === '' && items[items.length - 1]?.label === null) items.pop();
-    if (items.length === 0) return;
-    const isBlank = (item: { label: string | null; text: string } | undefined): boolean => item !== undefined && item.label === null && item.text === '';
-    const lastBaseline = (gap: number, tight: boolean): number => {
-      let at = this.y + gap;
-      items.forEach((item, index) => {
-        if (index > 0) at += tight && isBlank(items[index - 1]) ? NOTES_STEP * NOTES_TIGHT_BLANK : NOTES_STEP;
-      });
-      return at;
-    };
-    // Con muchas líneas de pie, los huecos se estrechan antes que dejar una hoja con una sola línea.
-    const tight = lastBaseline(this.gapBeforeNotes, false) > CONTENT_BOTTOM && lastBaseline(this.gapBeforeNotes * NOTES_TIGHT_GAP, true) <= CONTENT_BOTTOM;
-    let baseline = this.y + (tight ? this.gapBeforeNotes * NOTES_TIGHT_GAP : this.gapBeforeNotes);
-    items.forEach((item, index) => {
-      if (index > 0) baseline += tight && isBlank(items[index - 1]) ? NOTES_STEP * NOTES_TIGHT_BLANK : NOTES_STEP;
-      if (baseline > CONTENT_BOTTOM) {
+    const size = this.rhythm.noteSize;
+    const placed = this.placeNotes(this.notePieces(lines, size), this.rhythm);
+    if (placed.length === 0) return;
+    let origin = this.y;
+    let gap = this.gapBeforeNotes;
+    let last = origin;
+    for (const note of placed) {
+      let y = origin + gap + note.dy;
+      if (!this.keepTail && y > CONTENT_BOTTOM) {
         this.continuation();
-        baseline = this.y + 10;
+        origin = this.y;
+        gap = 10;
+        y = origin + gap;
       }
-      if (item.label !== null) {
-        const width = this.text(item.label, MARGIN_X, baseline, { size: 10, font: 'bold' });
-        this.text(item.text, MARGIN_X + width + 3, baseline, { size: 10, font: 'italic' });
-      } else if (item.text !== '') {
-        this.text(item.text, MARGIN_X, baseline, { size: 10, font: 'italic' });
+      if (note.label !== null) {
+        const width = this.text(note.label, note.x, y, { size, font: 'bold' });
+        this.text(note.text, note.x + width + 3, y, { size, font: 'italic' });
+      } else if (note.text !== '') {
+        this.text(note.text, note.x, y, { size, font: 'italic' });
       }
-    });
-    this.y = baseline;
+      last = y;
+    }
+    this.y = last;
   }
 
   /** Números de página, metadatos y huella. El mismo contenido da los mismos bytes. */
@@ -475,6 +588,131 @@ export class HoldedSheet {
     const id = sha256(new TextEncoder().encode(material));
     this.pdf.context.trailerInfo.ID = this.pdf.context.obj([PDFHexString.of(id), PDFHexString.of(id)]);
     return this.pdf.save({ useObjectStreams: false, updateFieldAppearances: false });
+  }
+
+  private drawRefs(lines: readonly string[]): void {
+    const rhythm = this.rhythm;
+    if (lines.length === 0) {
+      this.y += rhythm.afterBox;
+      return;
+    }
+    let baseline = this.y + rhythm.refsGap;
+    lines.forEach((line, index) => {
+      if (index > 0) baseline += rhythm.refsStep;
+      this.text(line, MARGIN_X, baseline, { size: 10, font: index === 0 ? 'bold' : 'regular' });
+    });
+    this.y = baseline + rhythm.afterRefs;
+  }
+
+  private blockHeight(
+    refs: readonly string[],
+    rows: readonly TableRow[],
+    totals: readonly TotalRow[],
+    legal: readonly string[],
+    pieces: readonly NotePiece[],
+    rhythm: Rhythm,
+  ): number {
+    const saved = this.rhythm;
+    this.rhythm = rhythm;
+    const rowsHeight = rhythm.headerHeight + rows.reduce((sum, row) => sum + this.rowHeight(row), 0);
+    this.rhythm = saved;
+    const refsHeight = refs.length === 0
+      ? rhythm.afterBox
+      : rhythm.refsGap + rhythm.refsStep * (refs.length - 1) + rhythm.afterRefs;
+    return refsHeight + rowsHeight + this.tailHeight(totals, legal, pieces, rhythm);
+  }
+
+  private tailHeight(
+    totals: readonly TotalRow[],
+    legal: readonly string[],
+    pieces: readonly NotePiece[],
+    rhythm: Rhythm,
+  ): number {
+    let height = 0;
+    let notesGap = rhythm.notesGap;
+    if (totals.length > 0) height += rhythm.totalsGap + rhythm.totalsStep * (totals.length - 1);
+    if (legal.length > 0) {
+      height += rhythm.legalGap + rhythm.legalStep * (legal.length - 1);
+      notesGap = rhythm.notesGapAfterLegal;
+    }
+    const placed = this.placeNotes(pieces, rhythm);
+    if (placed.length === 0) return height;
+    const last = placed[placed.length - 1];
+    return height + notesGap + (last?.dy ?? 0);
+  }
+
+  private notePieces(lines: readonly NoteLine[], size: number): NotePiece[] {
+    const pieces: NotePiece[] = [];
+    const width = TABLE_RIGHT - MARGIN_X;
+    for (const line of lines) {
+      if (typeof line === 'string') {
+        if (line.trim() === '') {
+          pieces.push({ label: null, text: '', kind: 'blank' });
+          continue;
+        }
+        const wrapped = this.wrap(line, size, width, 'italic');
+        wrapped.forEach((text, index) => pieces.push({ label: null, text, kind: index === 0 ? 'text' : 'stack' }));
+        continue;
+      }
+      const labelWidth = this.measure(line.label, size, 'bold') + 3;
+      const wrapped = this.wrap(line.text, size, Math.max(40, width - labelWidth), 'italic');
+      const parts = wrapped.length > 0 ? wrapped : [line.text];
+      parts.forEach((text, index) => pieces.push({
+        label: index === 0 ? line.label : null,
+        text,
+        kind: index === 0 ? 'text' : 'stack',
+      }));
+    }
+    while (pieces.length > 0 && pieces[pieces.length - 1]?.kind === 'blank') pieces.pop();
+    return pieces;
+  }
+
+  private placeNotes(pieces: readonly NotePiece[], rhythm: Rhythm): PlacedNote[] {
+    const placed: PlacedNote[] = [];
+    const limit = TABLE_RIGHT;
+    const gap = 16;
+    let dy = 0;
+    let x = MARGIN_X;
+    let rowOpen = false;
+    let extra = 0;
+    let blockBeside = false;
+    const size = rhythm.noteSize;
+    const widthOf = (piece: NotePiece): number => {
+      if (piece.label === null) return this.measure(piece.text, size, 'italic');
+      return this.measure(piece.label, size, 'bold') + 3 + this.measure(piece.text, size, 'italic');
+    };
+    for (const piece of pieces) {
+      if (piece.kind === 'blank') {
+        extra += rhythm.blankStep;
+        // En el pie junto, una línea en blanco no abre otra fila: el siguiente
+        // texto se sienta al lado si cabe. En el ritmo de Holded sí separa.
+        if (!rhythm.packNotes && rowOpen) {
+          dy += rhythm.notesStep;
+          rowOpen = false;
+          x = MARGIN_X;
+        }
+        continue;
+      }
+      const width = widthOf(piece);
+      const stacked = piece.kind === 'stack' || !rhythm.packNotes;
+      const beside = rhythm.packNotes && rowOpen && !stacked && !blockBeside && x + gap + width <= limit;
+      if (rowOpen && !beside) {
+        dy += rhythm.notesStep + extra;
+        extra = 0;
+        x = MARGIN_X;
+      } else if (beside) {
+        x += gap;
+        extra = 0;
+      } else if (extra > 0) {
+        dy += extra;
+        extra = 0;
+      }
+      placed.push({ label: piece.label, text: piece.text, x, dy });
+      x += width;
+      rowOpen = true;
+      blockBeside = piece.kind === 'stack';
+    }
+    return placed;
   }
 
   private paintHeader(spec: HeaderSpec): void {
@@ -576,7 +814,8 @@ export class HoldedSheet {
   }
 
   private rowHeight(row: TableRow): number {
-    return ROW_BASE + ROW_STEP * this.conceptLines(row).length;
+    const rhythm = this.rhythm;
+    return rhythm.rowBase + rhythm.rowStep * this.conceptLines(row).length;
   }
 
   private conceptLines(row: TableRow): { text: string; bold: boolean }[] {
@@ -590,13 +829,14 @@ export class HoldedSheet {
 
   private tableHeader(): void {
     const edges = this.columnEdges();
+    const rhythm = this.rhythm;
     const top = this.y;
-    const bottom = top + HEADER_HEIGHT;
+    const bottom = top + rhythm.headerHeight;
     this.current.drawRectangle({
       x: TABLE_LEFT,
       y: PAGE_HEIGHT - bottom,
       width: TABLE_RIGHT - TABLE_LEFT,
-      height: HEADER_HEIGHT,
+      height: rhythm.headerHeight,
       color: BAND,
       borderWidth: 0,
     });
@@ -607,9 +847,9 @@ export class HoldedSheet {
       const left = edges[index] ?? TABLE_LEFT;
       const right = edges[index + 1] ?? TABLE_RIGHT;
       if (column.align === 'right') {
-        this.text(column.header, right - CELL_PAD, top + HEADER_BASELINE, { size: 9, align: 'right' });
+        this.text(column.header, right - CELL_PAD, top + rhythm.headerBaseline, { size: 9, align: 'right' });
       } else {
-        this.text(column.header, left + CELL_PAD, top + HEADER_BASELINE, { size: 9 });
+        this.text(column.header, left + CELL_PAD, top + rhythm.headerBaseline, { size: 9 });
       }
     });
     this.y = bottom;
@@ -623,7 +863,7 @@ export class HoldedSheet {
     this.line(TABLE_LEFT, bottom, TABLE_RIGHT, bottom, THICK);
     const lines = this.conceptLines(row);
     lines.forEach((line, index) => {
-      this.text(line.text, (edges[0] ?? TABLE_LEFT) + CELL_PAD, top + ROW_FIRST_BASELINE + index * ROW_STEP, {
+      this.text(line.text, (edges[0] ?? TABLE_LEFT) + CELL_PAD, top + this.rhythm.rowFirst + index * this.rhythm.rowStep, {
         size: 9,
         font: line.bold ? 'bold' : 'regular',
       });
@@ -634,9 +874,9 @@ export class HoldedSheet {
       const left = edges[index] ?? TABLE_LEFT;
       const right = edges[index + 1] ?? TABLE_RIGHT;
       if (column.align === 'right') {
-        this.text(value, right - CELL_PAD, top + ROW_FIRST_BASELINE, { size: 9, align: 'right' });
+        this.text(value, right - CELL_PAD, top + this.rhythm.rowFirst, { size: 9, align: 'right' });
       } else {
-        this.text(value, left + CELL_PAD, top + ROW_FIRST_BASELINE, { size: 9 });
+        this.text(value, left + CELL_PAD, top + this.rhythm.rowFirst, { size: 9 });
       }
     });
     this.y = bottom;
