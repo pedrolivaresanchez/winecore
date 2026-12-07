@@ -16,6 +16,23 @@ export function extractPdfText(bytes: Uint8Array): string {
   return extractPlacedText(bytes).map((item) => item.text).join('\n');
 }
 
+/** Texto de cada página, en el orden en que se dibujó. */
+export function extractPdfPages(bytes: Uint8Array): string[] {
+  const pages: string[] = [];
+  const pattern = /([+-]?(?:\d+\.?\d*|\.\d+)) ([+-]?(?:\d+\.?\d*|\.\d+)) ([+-]?(?:\d+\.?\d*|\.\d+)) ([+-]?(?:\d+\.?\d*|\.\d+)) ([+-]?(?:\d+\.?\d*|\.\d+)) ([+-]?(?:\d+\.?\d*|\.\d+)) Tm\s*<([0-9A-Fa-f]+)>\s*Tj/gu;
+  for (const stream of streamsOf(bytes)) {
+    const source = Buffer.from(stream).toString('latin1');
+    if (!source.includes('Tj')) continue;
+    const lines: string[] = [];
+    for (const match of source.matchAll(pattern)) {
+      const text = decodeWinAnsi(match[7] ?? '');
+      if (text !== '') lines.push(text);
+    }
+    if (lines.length > 0) pages.push(lines.join('\n'));
+  }
+  return pages;
+}
+
 export function extractPlacedText(bytes: Uint8Array): PlacedText[] {
   const placed: PlacedText[] = [];
   for (const stream of streamsOf(bytes)) {

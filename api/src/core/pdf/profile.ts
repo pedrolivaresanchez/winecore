@@ -22,6 +22,19 @@ export interface DocumentProfileView {
   footerLines: readonly string[];
 }
 
+/**
+ * La web del perfil sale en el pie si todavía no está escrita en una línea.
+ * No se repite cuando el pie ya la incluye.
+ */
+export function footerWithWebsite(lines: readonly string[], website: string | null | undefined): string[] {
+  const footer = lines.map((line) => line.trim());
+  const web = website?.trim() ?? '';
+  if (web === '') return footer;
+  const folded = web.toLocaleLowerCase('es');
+  if (footer.some((line) => line.toLocaleLowerCase('es').includes(folded))) return footer;
+  return [web, ...footer];
+}
+
 export const EMPTY_DOCUMENT_PROFILE: DocumentProfileView = {
   variant: 'po',
   logo: null,

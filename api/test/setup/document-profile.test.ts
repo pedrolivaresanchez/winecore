@@ -258,7 +258,7 @@ describe('perfil documental de la sociedad', () => {
       const expectations: [string, string][] = [
         ['corrective', 'FACTURA RECTIFICATIVA #R260003'],
         ['withholding', 'RETENCIÓN IRPF'],
-        ['multipage', 'Pág. 1 de 3'],
+        ['multipage', 'Pág. 1 de 2'],
         ['quote', 'PRESUPUESTO #P260012'],
         ['delivery_note', 'ALBARÁN #A260142'],
       ];

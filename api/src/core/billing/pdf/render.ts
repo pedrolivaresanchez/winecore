@@ -14,7 +14,7 @@ import {
 } from '../../pdf/holded-layout';
 import { printableLot, printableStatus } from '../../documents/customer-note';
 import { customerSpec, issuerSpec } from '../../pdf/parties';
-import { isDocumentVariant, type DocumentVariant } from '../../pdf/profile';
+import { footerWithWebsite, isDocumentVariant, type DocumentVariant } from '../../pdf/profile';
 import { shipToLines } from '../../pdf/ship-to';
 import {
   addAmounts,
@@ -149,7 +149,8 @@ const LABELS: Record<InvoiceLang, Labels> = {
 /** Anchos de las dos plantillas de Holded (PO y CVPO). */
 const COLUMN_WIDTHS: Record<DocumentVariant, readonly number[]> = {
   po: [265.4, 56.1, 56.1, 51, 40.8, 40.6],
-  cvpo: [132.7, 89.7, 77.1, 82.5, 57.3, 70.6],
+  // Concepto ancho: un nombre de vino cabe en una línea y la fila no dobla la hoja.
+  cvpo: [260, 50, 48, 58, 36, 52],
 };
 
 /**
@@ -197,15 +198,17 @@ export async function renderInvoicePdf(
     references.push(rectificationLine(rectification, lang), `${labels.reason}: ${rectification.reason}`);
   }
   references.push(...textLines(invoice.customerReferences));
-  sheet.references(references);
 
   const rates = new Map(taxes.map((tax) => [tax.taxCode, tax.rate]));
   const discounted = lines.some((line) => !isZeroAmount(line.discountPct));
-  sheet.table(columnsFor(variant, labels), lines.map((line) => rowFor(line, variant, rates, labels, lang, currency)));
-  sheet.totals(totalRows(invoice, taxes, lines, labels, lang, discounted));
-
-  sheet.legal(mentionsFor(invoice, taxes, lang));
-  sheet.notes(noteLines(invoice, labels, lang));
+  sheet.compose({
+    references,
+    columns: columnsFor(variant, labels),
+    rows: lines.map((line) => rowFor(line, variant, rates, labels, lang, currency)),
+    totals: totalRows(invoice, taxes, lines, labels, lang, discounted),
+    legal: mentionsFor(invoice, taxes, lang),
+    notes: noteLines(invoice, labels, lang),
+  });
 
   return sheet.finish({
     title: lang === 'es' ? `Factura ${invoice.number}` : `Invoice ${invoice.number}`,
@@ -441,7 +444,7 @@ function noteLines(invoice: IssuedInvoice, labels: Labels, lang: InvoiceLang): N
   if (invoice.paymentMethod) payment.push(`${labels.payment}: ${paymentLabel(invoice.paymentMethod, lang)}`);
   group(payment);
 
-  group(invoice.profile.footerLines.map((line) => line.trim()));
+  group(footerWithWebsite(invoice.profile.footerLines, invoice.profile.website));
 
   const extra: string[] = [];
   if (invoice.incoterm) extra.push(`${labels.incoterm}: ${invoice.incoterm}`);

@@ -13,7 +13,7 @@ import {
 } from './holded-layout';
 import { logPdfFallback, renderFallbackPdf } from './fallback';
 import { customerSpec, issuerSpec, type PartyLike } from './parties';
-import { EMPTY_DOCUMENT_PROFILE, type DocumentProfileView, type DocumentVariant } from './profile';
+import { EMPTY_DOCUMENT_PROFILE, footerWithWebsite, type DocumentProfileView, type DocumentVariant } from './profile';
 import { printableLot, printableStatus } from '../documents/customer-note';
 import { shipToLines, type ShipToView } from './ship-to';
 
@@ -93,7 +93,7 @@ const LABELS: Record<DocumentPdfLang, Labels> = {
 /** Mismos anchos que las plantillas de Holded; la maqueta los amplía si un importe no cabe. */
 const PRICED_WIDTHS: Record<DocumentVariant, readonly number[]> = {
   po: [265.4, 56.1, 56.1, 51, 40.8, 40.6],
-  cvpo: [132.7, 89.7, 77.1, 82.5, 57.3, 70.6],
+  cvpo: [260, 50, 48, 58, 36, 52],
 };
 const UNPRICED_WIDTHS: readonly number[] = [409.4, 100.6];
 
@@ -210,17 +210,19 @@ export async function renderDocumentPdfStrict(input: DocumentPdfInput): Promise<
     ship: ship.length > 0 ? { heading: labels.shipTo, lines: ship } : null,
     customer: { ...customer, name: input.customerName.trim() === '' ? customer.name : input.customerName, label: `${input.partyLabel}:` },
   });
-  sheet.references(textLines(input.customerReferences));
-
   const columns = columnsFor(variant, priced, labels);
   const sharedRate = documentVatRate(input.totals);
   const rows = input.lines.length === 0
     ? [{ concept: { title: labels.noLines, detail: [] }, cells: columns.slice(1).map(() => '') }]
     : input.lines.map((line) => rowFor(line, variant, priced, labels, lang, currency, sharedRate));
-  sheet.table(columns, rows);
-
-  if (input.totals) sheet.totals(totalRows(input, labels, lang, currency));
-  sheet.notes(noteLines(input, profile, labels));
+  sheet.compose({
+    references: textLines(input.customerReferences),
+    columns,
+    rows,
+    totals: input.totals ? totalRows(input, labels, lang, currency) : [],
+    legal: [],
+    notes: noteLines(input, profile, labels),
+  });
 
   const issued = utcMidnight(input.issueDate);
   return sheet.finish({
@@ -491,7 +493,7 @@ function noteLines(input: DocumentPdfInput, profile: DocumentProfileView, labels
     if (out.length > 0) out.push('');
     out.push(...items);
   };
-  group(profile.footerLines.map((line) => line.trim()));
+  group(footerWithWebsite(profile.footerLines, profile.website));
 
   const extra: string[] = [];
   const meta = (input.meta ?? []).map((line) => line.trim()).filter((line) => line !== '');
