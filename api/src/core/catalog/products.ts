@@ -23,6 +23,7 @@ import {
 } from './fields';
 import { activeParam, asCount, cursorParam, flagParam, limitParam, pageOf } from './query';
 import { asBool, asJsonObject, asNullableInt, asNullableString, asString } from './rows';
+import { vintageCorrectionOpen } from './vintage-correction';
 
 const KINDS = [
   'wine', 'bulk_wine', 'packaging_material', 'oenological_product',
@@ -512,17 +513,19 @@ async function assertIdentityLock(
   state: ProductState,
   errors: FieldBag,
 ): Promise<void> {
-  const changed = state.wine_id !== current.wine_id
-    || state.vintage !== current.vintage
-    || (state.format_id !== current.format_id && current.format_id != null);
-  if (!changed) return;
+  const wineChanged = state.wine_id !== current.wine_id;
+  const vintageChanged = state.vintage !== current.vintage;
+  const formatLocked = state.format_id !== current.format_id && current.format_id != null;
+  if (!wineChanged && !vintageChanged && !formatLocked) return;
+  // Trial: a vintage-only correction stays open through 31-Dec-2026 (Madrid). Wine and format do not.
+  if (!wineChanged && !formatLocked && vintageChanged && vintageCorrectionOpen()) return;
   const rows = await tx.read(sql`
     SELECT 1 AS hit FROM inventory.stock_move WHERE product_id = CAST(${id} AS UUID) LIMIT 1
   `);
   if (rows.length === 0) return;
   const message = 'El producto tiene movimientos; el vino, la añada y el formato están bloqueados';
-  if (state.wine_id !== current.wine_id) errors.add('wine_id', message);
-  if (state.vintage !== current.vintage) errors.add('vintage', message);
+  if (wineChanged) errors.add('wine_id', message);
+  if (vintageChanged) errors.add('vintage', message);
   if (state.format_id !== current.format_id) errors.add('format_id', message);
 }
 

@@ -126,6 +126,22 @@ export const lotsRestTools: readonly AnyTool[] = [
   }),
 
   defineRestWrite({
+    name: "cellar_lot_vintage_correct",
+    module: "cellar",
+    scope: "cellar.operate",
+    title: "Corregir la añada del lote",
+    description: "Corrige solo la añada de un lote. No cambia su código, su vino ni su stock. Abierta hasta el 31-12-2026 (fecha de Madrid), en la prueba de WineCore; después el bloqueo vuelve solo. Queda en el historial de auditoría.",
+    input: z.object({
+      code: lotCode,
+      vintage: z.number().int().min(1990).max(2100).describe("La añada correcta"),
+    }).strict(),
+    route: "PATCH /v1/lots/:code/vintage",
+    current: { route: "GET /v1/lots/:code" },
+    send: (input) => ({ vintage: input.vintage }),
+    summary: (input) => `Corregir la añada del lote ${input.code} a ${input.vintage}. No cambia el código, el vino ni el stock. ¿Confirmas?`,
+    web: lotLink,
+  }),
+  defineRestWrite({
     name: "cellar_lot_design_update",
     module: "cellar",
     scope: "cellar.operate",

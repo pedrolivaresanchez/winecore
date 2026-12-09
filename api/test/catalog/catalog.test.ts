@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, setSystemTime } from 'bun:test';
 import { gs1CheckDigit } from '../../src/core/shared/gs1';
 import { sql } from '../../src/core/db/sql';
 import { newId } from '../../src/core/ids';
@@ -282,6 +282,129 @@ describe('catálogo HTTP', () => {
     });
     expect(off.status).toBe(200);
     expect(off.json?.is_active).toBe(false);
+  });
+
+  describe('corrección de la añada en la prueba (hasta el 31-12-2026)', () => {
+    afterEach(() => setSystemTime());
+
+    async function productWithStock(): Promise<{ productId: string; updatedAt: string; formatId: string; otherFormatId: string; wineId: string }> {
+      const wine = await call('/v1/wines', {
+        method: 'POST',
+        body: JSON.stringify({ code: code('W'), name: 'Tinto añada', color: 'red' }),
+      });
+      const otherWine = await call('/v1/wines', {
+        method: 'POST',
+        body: JSON.stringify({ code: code('W'), name: 'Otro tinto', color: 'red' }),
+      });
+      const format = await call('/v1/formats', {
+        method: 'POST',
+        body: JSON.stringify({ code: code('F'), name: 'Botella 0,75 L', container: 'bottle', nominal_volume_ml: 750 }),
+      });
+      const other = await call('/v1/formats', {
+        method: 'POST',
+        body: JSON.stringify({ code: code('F'), name: 'Magnum 1,5 L', container: 'bottle', nominal_volume_ml: 1500 }),
+      });
+      const product = await call('/v1/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          sku: code('SKU'), name: 'Tinto añada 2025', kind: 'wine', wine_id: wine.json?.id, vintage: 2025, format_id: format.json?.id,
+        }),
+      });
+      expect(product.status).toBe(201);
+      const productId = String(product.json?.id);
+      const entities = await ctx.writer.read<{ id: string }>(`SELECT id FROM core.legal_entity WHERE code = 'PO'`);
+      const entityId = String(entities[0]?.id);
+      const locationId = newId();
+      await ctx.client.query(sql`
+        INSERT INTO inventory.location (id, code, name, kind, controlling_entity_id)
+        VALUES (CAST(${locationId} AS UUID), ${code('LOC')}, 'Bodega de prueba', 'cellar', CAST(${entityId} AS UUID))
+      `);
+      await ctx.client.query(sql`
+        INSERT INTO inventory.stock_move (
+          id, occurred_at, move_type, location_id, owner_entity_id, product_id, product_state,
+          qty_units, volume_ml, mass_g, source_table, source_id, created_by
+        ) VALUES (
+          CAST(${newId()} AS UUID), now(), 'purchase_in', CAST(${locationId} AS UUID), CAST(${entityId} AS UUID),
+          CAST(${productId} AS UUID), 'goods', 1, 0, 0, 'catalog.product', CAST(${productId} AS UUID), 'test'
+        )
+      `);
+      return {
+        productId,
+        updatedAt: String(product.json?.updated_at),
+        formatId: String(format.json?.id),
+        otherFormatId: String(other.json?.id),
+        wineId: String(otherWine.json?.id),
+      };
+    }
+
+    it('deja corregir solo la añada de un producto con movimientos', async () => {
+      setSystemTime(new Date('2026-12-09T19:00:00+01:00'));
+      const p = await productWithStock();
+      const fixed = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ vintage: 2024 }),
+      });
+      expect(fixed.status, JSON.stringify(fixed.json)).toBe(200);
+      expect(fixed.json?.vintage).toBe(2024);
+      expect(fixed.json?.format_id).toBe(p.formatId);
+    });
+
+    it('sigue bloqueando el vino y el formato aunque la ventana de la añada esté abierta', async () => {
+      setSystemTime(new Date('2026-12-09T19:00:00+01:00'));
+      const p = await productWithStock();
+      const wine = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ wine_id: p.wineId }),
+      });
+      expect(wine.status).toBe(422);
+      expect((wine.json?.fields as Record<string, string>).wine_id).toContain('movimientos');
+      const format = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ vintage: 2024, format_id: p.otherFormatId }),
+      });
+      expect(format.status).toBe(422);
+      expect((format.json?.fields as Record<string, string>).format_id).toContain('movimientos');
+      const still = await call(`/v1/products/${p.productId}`);
+      expect(still.json?.vintage).toBe(2025);
+    });
+
+    it('el último día (31-12-2026, hora de Madrid) todavía deja corregir', async () => {
+      setSystemTime(new Date('2026-12-31T23:30:00+01:00'));
+      const p = await productWithStock();
+      const fixed = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ vintage: 2024 }),
+      });
+      expect(fixed.status, JSON.stringify(fixed.json)).toBe(200);
+    });
+
+    it('el 31-12-2026 a las 23:30 UTC ya es 1-1-2027 en Madrid y el bloqueo ha vuelto', async () => {
+      setSystemTime(new Date('2026-12-31T23:30:00Z'));
+      const p = await productWithStock();
+      const locked = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ vintage: 2024 }),
+      });
+      expect(locked.status).toBe(422);
+      expect((locked.json?.fields as Record<string, string>).vintage).toContain('movimientos');
+    });
+
+    it('desde el 1-1-2027 el bloqueo de la añada vuelve solo', async () => {
+      setSystemTime(new Date('2027-01-01T09:00:00+01:00'));
+      const p = await productWithStock();
+      const locked = await call(`/v1/products/${p.productId}`, {
+        method: 'PATCH',
+        headers: { 'if-match': p.updatedAt },
+        body: JSON.stringify({ vintage: 2024 }),
+      });
+      expect(locked.status).toBe(422);
+      expect((locked.json?.fields as Record<string, string>).vintage).toContain('movimientos');
+    });
   });
 
   it('permite rellenar un formato vacío aunque haya movimientos', async () => {

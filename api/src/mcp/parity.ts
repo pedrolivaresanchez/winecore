@@ -33,6 +33,6 @@ export const NOT_IN_MCP: Readonly<Record<string, string>> = {
   "GET /v1/stock/unlabeled": "Botellas sin etiquetar del mapa (jaulón y nicho). El libro físico no las separa; el etiquetado las lee aquí.",
   "GET /v1/sales-documents/export": "Excel y PDF del listado filtrado, para la pantalla. El agente lista los mismos documentos y sus totales en JSON.",
   "GET /v1/sales-orders/export": "Excel y PDF del listado filtrado de pedidos, para la pantalla. El agente lista los pedidos y sus totales en JSON.",
-  "PATCH /v1/lots/:code": "Pedro corrige código, añada y producto del lote en la ficha. El cambio queda en el historial.",
+  "PATCH /v1/lots/:code": "Pedro corrige código y producto del lote en la ficha. Si no se envía product_id, el vino del lote queda vacío. La añada, sola, se corrige con PATCH /v1/lots/:code/vintage hasta el 31-12-2026.",
   "PATCH /v1/stock/bottled-placements/:id": "Pedro corrige un nicho, jaulón, caja o palet en el mapa. El ajuste de cantidad va al libro físico y no a SILICIE.",
 };

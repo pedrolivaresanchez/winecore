@@ -9,6 +9,7 @@ import {
   patchLocationRoute,
 } from './locations';
 import {
+  correctLotVintageRoute,
   getLotRoute,
   listLotRoute,
   updateLotRoute,
@@ -77,6 +78,7 @@ export function cellarRoutes(deps: { writer: Writer; guard: GuardDeps; publicUrl
     .get('/v1/lots/:code/additions', ({ request, params }) => lotAdditionsRoute(writer, request, params.code), read)
     .get('/v1/lots/:code/sales', ({ request, params }) => lotSalesRoute(writer, request, params.code), read)
     .get('/v1/lots/:code', ({ request, params }) => getLotRoute(writer, request, params.code), read)
+    .patch('/v1/lots/:code/vintage', ({ request, params }) => correctLotVintageRoute(writer, request, params.code), operate)
     .patch('/v1/lots/:code', ({ request, params }) => updateLotRoute(writer, request, params.code), operate)
     .get('/v1/cellar-operations', ({ request }) => listOperationRoute(writer, request), read)
     .post('/v1/cellar-operations', async ({ request, set }) => {
