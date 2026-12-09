@@ -1,3 +1,4 @@
+import { vintageCorrectionOpen } from '../../catalog/vintage-correction';
 import { sql } from '../../db/sql';
 import type { Writer } from '../../db/writer';
 import { DomainError, domainError } from '../../errors';
@@ -210,6 +211,60 @@ export async function updateLot(writer: Writer, request: Request, code: string):
     throw error;
   }
   saved = nextCode;
+  return getLot(writer, request, saved);
+}
+
+/**
+ * Corrects only `inventory.lot.vintage`. The code, the wine link and the stock stay.
+ * Open through 31-Dec-2026 (Madrid); the change is written to the audit log.
+ *
+ * Vintage is not part of the lot's unique key, so this is one UPDATE.
+ * PATCH /v1/lots/:code detaches stock and fiscal rows first because it rewrites
+ * that unique code. Doing the same here would unlink stock and SILICIE movements.
+ */
+export async function correctLotVintage(writer: Writer, request: Request, code: string): Promise<LotView> {
+  if (!LOT_CODE.test(code)) throw domainError('WC_NOT_FOUND');
+  const body = await readJson(request);
+  const extra: Record<string, string> = {};
+  for (const key of Object.keys(body)) {
+    if (key !== 'vintage') extra[key] = 'Esta corrección solo cambia la añada';
+  }
+  if (Object.keys(extra).length > 0) invalid(extra);
+  if (!('vintage' in body) || body.vintage === null || body.vintage === '') invalid({ vintage: 'Obligatoria' });
+  const vintage = vintageOf(body.vintage);
+  if (vintage === null) invalid({ vintage: 'Obligatoria' });
+  if (!vintageCorrectionOpen()) {
+    invalid({ vintage: 'La corrección de la añada solo está abierta hasta el 31-12-2026' });
+  }
+  const user = actorFor(request, 'corrección de la añada del lote');
+  const saved = await writer.withWrite(user, async (tx) => {
+    const rows = await tx.read<Record<string, unknown>>(sql`
+      SELECT id::VARCHAR AS id, code, wine_id::VARCHAR AS wine_id, vintage
+      FROM inventory.lot WHERE code = ${code}
+    `);
+    if (rows.length === 0) throw domainError('WC_NOT_FOUND');
+    if (rows.length > 1) {
+      throw new DomainError('WC_VALIDATION', 422, 'Hay varios lotes con este código', { code: 'Código repetido' });
+    }
+    const row = rows[0];
+    if (!row) throw domainError('WC_NOT_FOUND');
+    const id = textOf(row.id);
+    const lotCode = textOf(row.code);
+    const wineId = textOrNull(row.wine_id);
+    const beforeVintage = row.vintage == null ? null : intOf(row.vintage);
+    if (beforeVintage !== vintage) {
+      const before = { code: lotCode, vintage: beforeVintage, wine_id: wineId };
+      auditUpdate(
+        tx,
+        'inventory.lot',
+        id,
+        before,
+        { code: lotCode, vintage, wine_id: wineId },
+        sql`UPDATE inventory.lot SET vintage = ${vintage} WHERE id = CAST(${id} AS UUID)`,
+      );
+    }
+    return lotCode;
+  });
   return getLot(writer, request, saved);
 }
 

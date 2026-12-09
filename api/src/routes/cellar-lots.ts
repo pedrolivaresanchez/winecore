@@ -1,5 +1,6 @@
 import type { Writer } from '../core/db/writer';
 import {
+  correctLotVintage,
   emptyLotList,
   getLot,
   listLots,
@@ -20,6 +21,10 @@ export function getLotRoute(writer: Writer, request: Request, code: string) {
 
 export function updateLotRoute(writer: Writer, request: Request, code: string) {
   return updateLot(writer, request, code);
+}
+
+export function correctLotVintageRoute(writer: Writer, request: Request, code: string) {
+  return correctLotVintage(writer, request, code);
 }
 
 export function lotTraceabilityRoute(writer: Writer, request: Request, code: string) {

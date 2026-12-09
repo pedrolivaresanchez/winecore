@@ -1,6 +1,6 @@
 # 13 · Catálogo de herramientas MCP
 
-> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 449 herramientas, 220 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
+> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 450 herramientas, 221 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
 
 ## Sistema y búsqueda (15)
 
@@ -300,7 +300,7 @@
 | `inventory_valuation_settings_update_prepare` / `_commit` | escritura | Cambiar la valoración |
 | `inventory_warehouses_get` | lectura | Almacenes de envasado |
 
-## Bodega: depósitos, operaciones, lotes y enología (86)
+## Bodega: depósitos, operaciones, lotes y enología (87)
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
@@ -347,6 +347,7 @@
 | `cellar_lot_tasting_record_prepare` / `_commit` | escritura | Anotar cata del lote |
 | `cellar_lot_tastings_list` | lectura | Catas del lote |
 | `cellar_lot_traceability_get` | lectura | Trazabilidad del lote |
+| `cellar_lot_vintage_correct_prepare` / `_commit` | escritura | Corregir la añada del lote |
 | `cellar_lots_list` | lectura | Lotes |
 | `cellar_map_get` | lectura | Plano de la bodega |
 | `cellar_operation_confirm_prepare` / `_commit` | escritura | Confirmar operación de bodega |
