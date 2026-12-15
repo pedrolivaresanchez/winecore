@@ -57,8 +57,12 @@ test("Gastos: capturar un PDF, completar, validar y aprobar", async ({ page }) =
   });
 
   await test.step("Validar y aprobar el gasto", async () => {
-    await page.getByRole("button", { name: "Validar" }).click();
+    // Quien puede aprobar (el owner de las pruebas) aprueba en un paso: «Aprobar» valida antes.
+    await expect(page.getByRole("button", { name: "Validar" })).toHaveCount(0);
     await page.getByRole("button", { name: "Aprobar" }).click();
+    const dialog = page.getByRole("dialog", { name: "Aprobar este gasto" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Aprobar", exact: true }).click();
     await expect(page.getByText("Aprobado").first()).toBeVisible();
   });
 });

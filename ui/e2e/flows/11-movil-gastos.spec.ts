@@ -135,8 +135,7 @@ test("Móvil: completar y validar un gasto", async ({ page }) => {
 
   await test.step("Guardar y validar", async () => {
     await page.getByRole("button", { name: "Guardar" }).tap();
-    await page.getByRole("button", { name: "Validar" }).tap();
-    await expect(page.getByText(/Validado|Pendiente de aprobación|Aprobado/).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Aprobar", exact: true })).toBeVisible();
     await sinDesborde(page, "gasto validado");
   });
 });

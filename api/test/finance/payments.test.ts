@@ -321,3 +321,56 @@ describe('cobros e imputaciones', () => {
     }
   });
 });
+
+describe('pagos de un gasto', () => {
+  it('lista solo los pagos de ese gasto y el gasto dice lo pagado', async () => {
+    const ctx = await financeApp();
+    try {
+      const today = todayMadrid();
+      const ids = await world(ctx.writer);
+      const supplier = await insertContact(ctx.writer, ids.ownerId, { name: 'Proveedor Pagos SL', supplier: true });
+      const bill = await insertSupplierInvoice(ctx.writer, ids.ownerId, {
+        entityId: ids.po.id, supplierId: supplier, total: '121.00', dueDate: today, number: 'GP-1',
+      });
+      const other = await insertSupplierInvoice(ctx.writer, ids.ownerId, {
+        entityId: ids.po.id, supplierId: supplier, total: '50.00', dueDate: today, number: 'GP-2',
+      });
+      const before = await bodyOf(await ctx.app.handle(new Request(`http://localhost/v1/supplier-invoices/${bill}`)));
+      expect(before.amount_paid).toBe('0.00');
+      expect(before.payment_status).toBe('unpaid');
+
+      const first = await post(ctx, 'gasto-pago-0001', {
+        direction: 'out', method: 'transfer', amount: '21.00', value_date: today, counterparty_id: supplier,
+        allocations: [{ target_table: 'purchasing.supplier_invoice', target_id: bill, amount: '21.00' }],
+      });
+      expect(first.status).toBe(201);
+      const second = await post(ctx, 'gasto-pago-0002', {
+        direction: 'out', method: 'card', amount: '50.00', value_date: today, counterparty_id: supplier,
+        allocations: [{ target_table: 'purchasing.supplier_invoice', target_id: other, amount: '50.00' }],
+      });
+      expect(second.status).toBe(201);
+
+      const listed = await bodyOf(await ctx.app.handle(new Request(`http://localhost/v1/payments?direction=out&supplier_invoice_id=${bill}`)));
+      const items = listed.items as Array<{ id: string }>;
+      expect(items.map((item) => item.id)).toEqual([String((await bodyOf(first)).id)]);
+
+      const partial = await bodyOf(await ctx.app.handle(new Request(`http://localhost/v1/supplier-invoices/${bill}`)));
+      expect(partial.amount_paid).toBe('21.00');
+      expect(partial.payment_status).toBe('partially_paid');
+
+      const rest = await post(ctx, 'gasto-pago-0003', {
+        direction: 'out', method: 'transfer', amount: '100.00', value_date: today, counterparty_id: supplier,
+        allocations: [{ target_table: 'purchasing.supplier_invoice', target_id: bill, amount: '100.00' }],
+      });
+      expect(rest.status).toBe(201);
+      const paid = await bodyOf(await ctx.app.handle(new Request(`http://localhost/v1/supplier-invoices/${bill}`)));
+      expect(paid.amount_paid).toBe('121.00');
+      expect(paid.payment_status).toBe('paid');
+
+      const bad = await ctx.app.handle(new Request('http://localhost/v1/payments?supplier_invoice_id=nope'));
+      expect(bad.status).toBe(422);
+    } finally {
+      await ctx.close();
+    }
+  });
+});

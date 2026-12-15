@@ -66,6 +66,9 @@ export type InvoiceJson = {
   withholding_total: string;
   total: string | null;
   payment_method: string | null;
+  /** Lo pagado al proveedor (suma de los pagos registrados) y su estado de pago. */
+  amount_paid: string;
+  payment_status: string;
   notes: string | null;
   ocr_confidence: number;
   confidence: ConfidenceMap;
@@ -282,6 +285,8 @@ function viewOf(loaded: Loaded): InvoiceJson {
     withholding_total: withholding,
     total,
     payment_method: text(row.payment_method),
+    amount_paid: moneyText(row.amount_paid) ?? '0.00',
+    payment_status: text(row.payment_status) ?? 'unpaid',
     notes: text(row.notes),
     ocr_confidence: Number.isFinite(overall) ? overall : 0,
     confidence,
@@ -706,6 +711,8 @@ function memoryView(input: {
     withholding_total: input.extraction.withholding_total,
     total: input.extraction.total,
     payment_method: input.extraction.payment_method,
+    amount_paid: '0.00',
+    payment_status: 'unpaid',
     notes: input.notes,
     ocr_confidence: input.extraction.overall,
     confidence: input.extraction.confidence,
@@ -1102,8 +1109,8 @@ async function assertReady(tx: Tx, invoice: InvoiceJson): Promise<void> {
   if (!invoice.accounting_date && !invoice.issue_date) fields.accounting_date = 'La fecha contable es obligatoria';
   if (!invoice.category_code) fields.category_code = 'La categoría de gasto es obligatoria';
   if (invoice.currency !== 'EUR') fields.currency = 'La moneda debe ser EUR';
+  // Un abono recibido (rectificativa del proveedor) lleva el total en negativo y se registra igual.
   if (!invoice.total) fields.total = 'El total es obligatorio';
-  else if (dec(invoice.total).lt(0)) fields.total = 'El total no puede ser negativo';
   if (invoice.lines.length === 0) fields.lines = 'Hace falta al menos una línea';
   else if (!invoice.totals_ok) fields.lines = 'La suma de las líneas no cuadra con el total (± 0,01 €)';
   if (invoice.supplier_id) {

@@ -10,8 +10,11 @@ import {
   DialogBody,
   DialogFooter,
   DialogHeader,
+  Checkbox,
+  DatePicker,
   GlassMenu,
   Input,
+  Select,
   MenuItem,
   StatusChip,
   Textarea,
@@ -26,6 +29,8 @@ import { useApi } from '@/hooks/use-api'
 import { useMinWidth } from '@/hooks/use-media'
 import { copy } from '@/i18n'
 import { ApiError } from '@/lib/api'
+import { createPayment, type PaymentMethod } from '@/lib/finance'
+import { centsOf, textFromCents, todayMadrid } from '@/pages/cobros/money'
 import { createContact, duplicateContact, listContacts } from '@/lib/contacts'
 import { iconStroke } from '@/lib/motion'
 import { cn } from '@/lib/cn'
@@ -35,6 +40,8 @@ import type { Me } from '@/lib/types'
 import { approveExpense, deleteExpenseDraft, patchExpense, rejectExpense, validateExpense } from '@/pages/gastos/api'
 import { categoryLabel, statusLabel, statusTone } from '@/pages/gastos/catalog'
 import { DocumentView } from '@/pages/gastos/DocumentView'
+import { ExpensePayButton, ExpensePayChip, ExpensePayments } from '@/pages/gastos/ExpensePayment'
+import { canPayExpense, expenseOutstandingCents } from '@/pages/gastos/expense-pay'
 import { ExpenseForm } from '@/pages/gastos/ExpenseForm'
 import { draftFrom, totalsDrift, type Expense, type ExpenseDraft, type SupplierOption } from '@/pages/gastos/types'
 import { RecordSkeleton } from '@/components/RecordSkeleton'
@@ -77,6 +84,11 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
   const [stale, setStale] = useState(false)
   const [saving, setSaving] = useState(false)
   const [acting, setActing] = useState<'validate' | 'approve' | 'reject' | 'delete' | null>(null)
+  const [approveOpen, setApproveOpen] = useState(false)
+  const [approveError, setApproveError] = useState<string | null>(null)
+  const [markPaid, setMarkPaid] = useState(false)
+  const [paidDate, setPaidDate] = useState<string | null>(todayMadrid())
+  const [paidMethod, setPaidMethod] = useState<PaymentMethod>('transfer')
   const [rejectOpen, setRejectOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [reason, setReason] = useState('')
@@ -152,16 +164,65 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
     }
   }
 
+  /**
+   * Aprueba el gasto. Si sigue Capturado, antes lo valida (la aprobación solo acepta gastos
+   * validados). Con «marcar como pagada», registra además el pago completo con la fecha y la
+   * forma elegidas.
+   */
   async function approve() {
     setActing('approve')
     setStale(false)
+    setApproveError(null)
     try {
-      const next = await approveExpense(expense.id, expense.updated_at)
-      toast(next.status === 'duplicate' ? copy.gastos.duplicate : copy.gastos.approved)
+      let current = dirty ? await persist() : expense
+      if (current.status === 'captured') {
+        current = await validateExpense(current.id, current.updated_at)
+        if (current.status === 'duplicate') {
+          setApproveOpen(false)
+          toast(copy.gastos.duplicate)
+          onReload()
+          return
+        }
+      }
+      if (current.status !== 'validated' && current.status !== 'approved') {
+        setApproveError(copy.gastos.failed)
+        return
+      }
+      const next = current.status === 'validated' ? await approveExpense(current.id, current.updated_at) : current
+      if (next.status === 'duplicate') {
+        setApproveOpen(false)
+        toast(copy.gastos.duplicate)
+        onReload()
+        return
+      }
+      let paidOk = false
+      if (markPaid && next.status === 'approved' && canPayExpense(next) && next.supplier_id && paidDate) {
+        const pending = Math.max(0, expenseOutstandingCents(next))
+        try {
+          await createPayment({
+            direction: 'out',
+            method: paidMethod,
+            amount: textFromCents(pending),
+            value_date: paidDate,
+            counterparty_id: next.supplier_id,
+            legal_entity_id: next.legal_entity_id,
+            allocations: [{ target_table: 'purchasing.supplier_invoice', target_id: next.id, amount: textFromCents(pending) }],
+          })
+          paidOk = true
+        } catch (error: unknown) {
+          toast(error instanceof ApiError ? error.message : copy.gastos.failed)
+        }
+      }
+      setApproveOpen(false)
+      toast(paidOk ? copy.gastos.approvedPaid : copy.gastos.approved)
       onReload()
     } catch (error: unknown) {
-      if (error instanceof ApiError && error.code === 'WC_STALE_VERSION') setStale(true)
-      else toast(error instanceof ApiError ? error.message : copy.gastos.failed)
+      if (error instanceof ApiError && error.code === 'WC_STALE_VERSION') {
+        setApproveOpen(false)
+        setStale(true)
+      } else if (error instanceof ApiError && error.fields) {
+        setApproveError(Object.values(error.fields).join(' ') || error.message)
+      } else setApproveError(error instanceof ApiError ? error.message : copy.gastos.failed)
     } finally {
       setActing(null)
     }
@@ -229,8 +290,13 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
   }
 
   const canReject = canWrite && (expense.status === 'captured' || expense.status === 'validated')
-  const showValidate = canWrite && expense.status === 'captured' && !dirty
-  const showApprove = canApprove && expense.status === 'validated' && !dirty
+  const canDeleteDraft = canWrite && expense.status === 'captured'
+  // Si puede aprobar, «Aprobar» ya valida antes: no hace falta el botón «Validar» aparte.
+  const showValidate = canWrite && !canApprove && expense.status === 'captured' && !dirty
+  // Quien puede aprobar ve «Aprobar» también en un gasto Capturado: se valida y se aprueba en un paso.
+  const showApprove = canApprove && (expense.status === 'validated' || expense.status === 'captured')
+  const canFinanceWrite = allows(me, 'finance.write')
+  const offerMarkPaid = canFinanceWrite && Boolean(expense.supplier_id) && centsOf(expense.total) > 0 && expenseOutstandingCents(expense) > 0
   const showSave = editable && dirty
 
   return (
@@ -251,7 +317,7 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
               {copy.gastos.save}
             </Button>
           ) : null}
-          {canWrite && expense.status === 'captured' ? (
+          {wideActions && canWrite && expense.status === 'captured' ? (
             <Button type="button" variant="secondary" size="sm" onClick={() => setDeleteOpen(true)}>
               {copy.gastos.deleteDraft}
             </Button>
@@ -262,11 +328,27 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
             </Button>
           ) : null}
           {showApprove ? (
-            <Button type="button" variant="primary" size="sm" loading={acting === 'approve'} onClick={() => void approve()}>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setApproveError(null)
+                setMarkPaid(false)
+                setPaidDate(todayMadrid())
+                setPaidMethod(
+                  expense.payment_method && ['transfer', 'direct_debit', 'card', 'cash', 'other'].includes(expense.payment_method)
+                    ? (expense.payment_method as PaymentMethod)
+                    : 'transfer',
+                )
+                setApproveOpen(true)
+              }}
+            >
               {copy.gastos.approve}
             </Button>
           ) : null}
-          {!wideActions && canReject ? (
+          <ExpensePayButton me={me} expense={expense} onChanged={onReload} />
+          {!wideActions && (canReject || canDeleteDraft) ? (
             <GlassMenu
               open={more.open}
               onOpenChange={more.setOpen}
@@ -277,14 +359,26 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
                 </Button>
               }
             >
-              <MenuItem
-                onClick={() => {
-                  more.close()
-                  setRejectOpen(true)
-                }}
-              >
-                {copy.gastos.reject}
-              </MenuItem>
+              {canDeleteDraft ? (
+                <MenuItem
+                  onClick={() => {
+                    more.close()
+                    setDeleteOpen(true)
+                  }}
+                >
+                  {copy.gastos.deleteDraft}
+                </MenuItem>
+              ) : null}
+              {canReject ? (
+                <MenuItem
+                  onClick={() => {
+                    more.close()
+                    setRejectOpen(true)
+                  }}
+                >
+                  {copy.gastos.reject}
+                </MenuItem>
+              ) : null}
             </GlassMenu>
           ) : null}
         </div>
@@ -315,6 +409,7 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
               <Badge tone={statusTone(expense.status)}>{statusLabel(expense.status)}</Badge>
             )}
             {expense.category_code ? <Badge tone="neutral">{categoryLabel(expense.category_code)}</Badge> : null}
+            <ExpensePayChip expense={expense} />
             {expense.organic_relevant ? <Badge tone="success">{copy.gastos.organic}</Badge> : null}
             {expense.warnings.includes('entity_mismatch') ? <Badge tone="warning">{copy.gastos.entityMismatch}</Badge> : null}
             {expense.warnings.includes('supplier_unmatched') && !draft.supplier_id ? (
@@ -357,6 +452,7 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
               </button>
             ))}
           </div>
+          <ExpensePayments me={me} expense={expense} onChanged={onReload} />
           <div className="grid items-start gap-6 lg:grid-cols-2">
             {showDocument ? (
               <div className={showForm && desktop ? undefined : 'lg:col-span-2'}>
@@ -408,6 +504,64 @@ function Loaded({ me, expense, onReload }: { me: Me; expense: Expense; onReload:
             .finally(() => setActing(null))
         }}
       />
+      <Dialog open={approveOpen} onClose={() => { if (acting !== 'approve') setApproveOpen(false) }} labelledBy="aprobar-gasto" size="sm">
+        <DialogHeader titleId="aprobar-gasto" title={copy.gastos.approveTitle} onClose={() => setApproveOpen(false)} />
+        <DialogBody>
+          <div data-screen="aprobar-gasto" className="grid gap-3 pb-2">
+            <p className="text-label text-text-secondary">{copy.gastos.approveBody}</p>
+            {approveError ? <Alert tone="danger">{approveError}</Alert> : null}
+            {dirty ? <Alert tone="warning">{copy.gastos.approveSavesChanges}</Alert> : null}
+            {offerMarkPaid ? (
+              <Checkbox checked={markPaid} onChange={setMarkPaid} label={copy.gastos.approveAndPay} />
+            ) : null}
+            {offerMarkPaid && markPaid ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field id="aprobar-pago-fecha" label={copy.gastos.payDate}>
+                  <DatePicker
+                    value={paidDate}
+                    onChange={setPaidDate}
+                    size="md"
+                    className="w-full"
+                    locale="es"
+                    timeZone="Europe/Madrid"
+                    labels={{ clear: copy.cobros.clearDate, today: copy.cobros.today }}
+                  />
+                </Field>
+                <Field id="aprobar-pago-forma" label={copy.gastos.payMethod}>
+                  <Select
+                    id="aprobar-pago-forma"
+                    className="w-full"
+                    value={paidMethod}
+                    onChange={(event) => setPaidMethod(event.target.value as PaymentMethod)}
+                  >
+                    {(['transfer', 'direct_debit', 'card', 'cash', 'other'] as PaymentMethod[]).map((item) => (
+                      <option key={item} value={item}>
+                        {(copy.gastos.payments as Record<string, string>)[item] ?? item}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+            ) : null}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setApproveOpen(false)} disabled={acting === 'approve'}>
+            {copy.gastos.cancel}
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={acting === 'approve'}
+            disabled={markPaid && (!paidDate || paidDate > todayMadrid())}
+            onClick={() => void approve()}
+          >
+            {markPaid ? copy.gastos.approveAndPayConfirm : copy.gastos.approve}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
       <Dialog open={rejectOpen} onClose={() => setRejectOpen(false)} labelledBy="rechazar-gasto" size="sm">
         <DialogHeader titleId="rechazar-gasto" title={copy.gastos.rejectTitle} onClose={() => setRejectOpen(false)} />
         <DialogBody>

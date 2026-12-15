@@ -1,6 +1,6 @@
 # 13 · Catálogo de herramientas MCP
 
-> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 449 herramientas, 220 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
+> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 451 herramientas, 222 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
 
 ## Sistema y búsqueda (15)
 
@@ -165,7 +165,7 @@
 | `sales_quotes_conversion_report` | lectura | Conversión de presupuestos |
 | `sales_quotes_list` | lectura | Lista de presupuestos |
 
-## Facturación, series y sociedades (45)
+## Facturación, series y sociedades (46)
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
@@ -181,6 +181,7 @@
 | `billing_invoice_discard_prepare` / `_commit` | escritura | Descartar borrador |
 | `billing_invoice_draft_delete_prepare` / `_commit` | escritura | Eliminar borrador de factura |
 | `billing_invoice_get` | lectura | Ficha de la factura |
+| `billing_invoice_import_stripe_prepare` / `_commit` | escritura | Importar factura de Stripe ya emitida |
 | `billing_invoice_issue_prepare` / `_commit` | escritura | Emitir factura |
 | `billing_invoice_pdf_download` | lectura | Descargar PDF de la factura |
 | `billing_invoice_pdf_get` | lectura | PDF de factura |
@@ -266,7 +267,7 @@
 | `purchasing_expenses_export_csv` | lectura | Libro de facturas recibidas (CSV) |
 | `purchasing_expenses_list` | lectura | Gastos |
 
-## Stock, aforos y ubicaciones (29)
+## Stock, aforos y ubicaciones (30)
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
@@ -287,6 +288,7 @@
 | `inventory_location_get` | lectura | Ficha de la ubicación |
 | `inventory_location_update_prepare` / `_commit` | escritura | Editar ubicación |
 | `inventory_locations_list` | lectura | Ubicaciones |
+| `inventory_lot_register_prepare` / `_commit` | escritura | Registrar un lote embotellado externo |
 | `inventory_material_receipt_create_prepare` / `_commit` | escritura | Registrar entrada de material |
 | `inventory_materials_stock_list` | lectura | Existencias de materiales de envasado |
 | `inventory_movements_list` | lectura | Movimientos |

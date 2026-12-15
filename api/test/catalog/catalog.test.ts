@@ -54,6 +54,95 @@ describe('catálogo HTTP', () => {
     };
   }
 
+  it('un vino sin añada: solo uno por vino y formato, y los antiguos repetidos se pueden seguir editando', async () => {
+    const wine = await call('/v1/wines', {
+      method: 'POST',
+      body: JSON.stringify({ code: code('W'), name: 'Tinto sin añada', color: 'red', is_organic: true }),
+    });
+    expect(wine.status).toBe(201);
+    const wineId = String(wine.json?.id);
+    const format = await call('/v1/formats', {
+      method: 'POST',
+      body: JSON.stringify({ code: code('F'), name: 'Bag-in-box 15 L', container: 'bag_in_box', nominal_volume_ml: 15000 }),
+    });
+    expect(format.status).toBe(201);
+    const formatId = String(format.json?.id);
+    const otherFormat = await call('/v1/formats', {
+      method: 'POST',
+      body: JSON.stringify({ code: code('F'), name: 'Botella 0,75 L', container: 'bottle', nominal_volume_ml: 750 }),
+    });
+    const otherFormatId = String(otherFormat.json?.id);
+
+    const first = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'BIB sin añada', kind: 'wine', wine_id: wineId, format_id: formatId }),
+    });
+    expect(first.status).toBe(201);
+    expect(first.json?.vintage).toBeNull();
+    expect(first.json?.requires_lot).toBe(true);
+    const firstId = String(first.json?.id);
+
+    const again = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'BIB sin añada otra vez', kind: 'wine', wine_id: wineId, format_id: formatId }),
+    });
+    expect(again.status).toBe(422);
+    const fields = again.json?.fields as Record<string, string>;
+    expect(fields.wine_id).toBe('Ya existe');
+    expect(fields.format_id).toBe('Ya existe');
+    expect((again.json?.details as { existing_id?: string }).existing_id).toBe(firstId);
+
+    const withYear = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'BIB 2026', kind: 'wine', wine_id: wineId, vintage: 2026, format_id: formatId }),
+    });
+    expect(withYear.status).toBe(201);
+    const otherSize = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'Botella sin añada', kind: 'wine', wine_id: wineId, format_id: otherFormatId }),
+    });
+    expect(otherSize.status).toBe(201);
+
+    const missingWine = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'Sin vino', kind: 'wine', format_id: formatId }),
+    });
+    expect(missingWine.status).toBe(422);
+    expect((missingWine.json?.fields as Record<string, string>).wine_id).toBeDefined();
+    const missingFormat = await call('/v1/products', {
+      method: 'POST',
+      body: JSON.stringify({ sku: code('SKU'), name: 'Sin formato', kind: 'wine', wine_id: wineId }),
+    });
+    expect(missingFormat.status).toBe(422);
+    expect((missingFormat.json?.fields as Record<string, string>).format_id).toBeDefined();
+
+    // Un producto antiguo que ya repite la combinación (importado) sigue editable mientras no cambie su identidad.
+    const legacyId = newId();
+    await ctx.client.query(sql`
+      INSERT INTO catalog.product (id, sku, name, kind, wine_id, vintage, format_id, unit, requires_lot)
+      VALUES (CAST(${legacyId} AS UUID), ${code('OLD')}, 'Antiguo repetido', 'wine',
+        CAST(${wineId} AS UUID), NULL, CAST(${formatId} AS UUID), 'ud', TRUE)
+    `);
+    const legacy = await call(`/v1/products/${legacyId}`);
+    expect(legacy.status).toBe(200);
+    const renamed = await call(`/v1/products/${legacyId}`, {
+      method: 'PATCH',
+      headers: { 'if-match': String(legacy.json?.updated_at) },
+      body: JSON.stringify({ name: 'Antiguo repetido renombrado' }),
+    });
+    expect(renamed.status).toBe(200);
+    // Quitar la añada a un producto con año, sobre una combinación ya ocupada, sí se rechaza.
+    const withYearId = String(withYear.json?.id);
+    const detail = await call(`/v1/products/${withYearId}`);
+    const clear = await call(`/v1/products/${withYearId}`, {
+      method: 'PATCH',
+      headers: { 'if-match': String(detail.json?.updated_at) },
+      body: JSON.stringify({ vintage: null }),
+    });
+    expect(clear.status).toBe(422);
+    expect((clear.json?.fields as Record<string, string>).wine_id).toBe('Ya existe');
+  });
+
   it('crea vino, formato y producto y los lista', async () => {
     const wine = await call('/v1/wines', {
       method: 'POST',

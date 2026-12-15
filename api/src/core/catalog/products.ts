@@ -255,7 +255,7 @@ export async function updateProduct(
       await assertIdentityLock(tx, id, current, state, errors);
       await assertRefs(tx, state, current, errors);
       errors.fail();
-      await assertUnique(tx, id, state);
+      await assertUnique(tx, id, state, current);
       await assertSku(tx, id, state.sku, current.sku);
       updateProductRow(tx, id, state, current, now);
     });
@@ -474,21 +474,46 @@ async function assertRefs(tx: Tx, state: ProductState, current: Product | null, 
   }
 }
 
-async function assertUnique(tx: Tx, id: string, state: ProductState): Promise<void> {
-  if (state.kind !== 'wine' || !state.wine_id || state.vintage == null || !state.format_id) return;
-  const rows = await tx.read<{ id: string; name: string }>(sql`
-    SELECT id, name FROM catalog.product
-    WHERE kind = 'wine'
-      AND wine_id = CAST(${state.wine_id} AS UUID)
-      AND vintage = ${state.vintage}
-      AND format_id = CAST(${state.format_id} AS UUID)
-      AND id <> CAST(${id} AS UUID)
-  `);
+async function assertUnique(
+  tx: Tx,
+  id: string,
+  state: ProductState,
+  current: Product | null = null,
+): Promise<void> {
+  if (state.kind !== 'wine' || !state.wine_id || !state.format_id) return;
+  if (state.vintage == null) {
+    // Sin añada solo puede haber un producto por vino y formato. Un producto antiguo que ya
+    // repite la combinación no se bloquea mientras no cambie su vino, su formato ni su añada.
+    const unchanged = current != null
+      && current.vintage == null
+      && current.wine_id === state.wine_id
+      && current.format_id === state.format_id;
+    if (unchanged) return;
+  }
+  const rows = await tx.read<{ id: string; name: string }>(
+    state.vintage == null
+      ? sql`
+        SELECT id, name FROM catalog.product
+        WHERE kind = 'wine'
+          AND wine_id = CAST(${state.wine_id} AS UUID)
+          AND vintage IS NULL
+          AND format_id = CAST(${state.format_id} AS UUID)
+          AND id <> CAST(${id} AS UUID)
+      `
+      : sql`
+        SELECT id, name FROM catalog.product
+        WHERE kind = 'wine'
+          AND wine_id = CAST(${state.wine_id} AS UUID)
+          AND vintage = ${state.vintage}
+          AND format_id = CAST(${state.format_id} AS UUID)
+          AND id <> CAST(${id} AS UUID)
+      `,
+  );
   const existing = rows[0];
   if (existing) {
     throw domainError('WC_VALIDATION', {
       wine_id: 'Ya existe',
-      vintage: 'Ya existe',
+      ...(state.vintage == null ? {} : { vintage: 'Ya existe' }),
       format_id: 'Ya existe',
     }, {
       existing_id: String(existing.id),
@@ -624,7 +649,6 @@ function parseProduct(input: Record<string, unknown>, current: Product | null, e
   const legacy = pickLegacy(input, current?.legacy_refs ?? {}, errors);
   if (kind === 'wine') {
     if (!wineId) errors.add('wine_id', 'Obligatorio para el vino');
-    if (vintage == null) errors.add('vintage', 'Obligatorio para el vino');
     if (!formatId) errors.add('format_id', 'Obligatorio para el vino');
     if (!lot) errors.add('requires_lot', 'El vino exige lote');
   }
