@@ -11,7 +11,7 @@ import {
   type SealType,
 } from '@/pages/higiene/api'
 
-export type HygieneTab = 'limpiezas' | 'filtraciones' | 'envasado' | 'equipos' | 'consumibles' | 'procedimientos'
+export type HygieneTab = 'limpiezas' | 'filtraciones' | 'envasado' | 'equipos' | 'consumibles' | 'procedimientos' | 'autocontrol'
 
 export const GRID_LABELS = {
   addCalculation: copy.higiene.gridAdd,
@@ -41,11 +41,13 @@ export function hygieneTabs(owner: boolean): { id: HygieneTab; path: string; lab
     { id: 'equipos', path: '/bodega/higiene/equipos', label: copy.higiene.equipment },
     { id: 'consumibles', path: '/bodega/higiene/consumibles', label: copy.higiene.consumables },
     { id: 'procedimientos', path: '/bodega/higiene/procedimientos', label: copy.higiene.procedures },
+    { id: 'autocontrol', path: '/bodega/higiene/autocontrol', label: copy.higiene.autocontrol },
   ]
   return owner ? tabs : tabs.filter((tab) => tab.id !== 'procedimientos')
 }
 
 export function tabFromPath(pathname: string): HygieneTab {
+  if (pathname.includes('/autocontrol')) return 'autocontrol'
   if (pathname.includes('/filtraciones')) return 'filtraciones'
   if (pathname.includes('/envasado')) return 'envasado'
   if (pathname.includes('/equipos')) return 'equipos'

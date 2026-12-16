@@ -43,6 +43,7 @@ export interface Dashboard {
   submissions: AttentionBlock | null
   cellar: AttentionBlock | null
   stock: AttentionBlock | null
+  autocontrol: AttentionBlock | null
 }
 
 export const attentionHref = {
@@ -69,6 +70,7 @@ export function emptyDashboard(): Dashboard {
     submissions: emptyBlock(),
     cellar: emptyBlock(),
     stock: emptyBlock(),
+    autocontrol: emptyBlock(),
   }
 }
 
@@ -176,6 +178,7 @@ export function parseDashboard(raw: unknown): Dashboard {
     submissions: pickBlock(record, 'submissions_failed', 'submissions'),
     cellar: pickBlock(record, 'cellar_alerts', 'cellar'),
     stock: pickBlock(record, 'stock_alerts', 'stock'),
+    autocontrol: pickBlock(record, 'autocontrol'),
   }
 }
 

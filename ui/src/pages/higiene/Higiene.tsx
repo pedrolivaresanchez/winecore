@@ -11,6 +11,7 @@ import { LimpiezaForm } from '@/pages/higiene/LimpiezaForm'
 import { Limpiezas } from '@/pages/higiene/Limpiezas'
 import { ProcedimientoForm } from '@/pages/higiene/ProcedimientoForm'
 import { Procedimientos } from '@/pages/higiene/Procedimientos'
+import { Autocontrol } from '@/pages/higiene/autocontrol/Autocontrol'
 
 export function Higiene({ me }: { me: Me }) {
   const { pathname } = useLocation()
@@ -26,6 +27,7 @@ export function Higiene({ me }: { me: Me }) {
   if (head === 'equipos' && id) return <EquipoPage me={me} equipmentId={id} />
   if (head === 'equipos') return <Equipos me={me} />
   if (head === 'consumibles') return <Consumibles me={me} />
+  if (head === 'autocontrol') return <Autocontrol me={me} />
   if (head === 'procedimientos' && !id) return <Procedimientos me={me} />
   if (head === 'procedimientos') return <ProcedimientoForm me={me} procedureId={id === 'nuevo' ? null : (id ?? null)} />
   return <NotFound />

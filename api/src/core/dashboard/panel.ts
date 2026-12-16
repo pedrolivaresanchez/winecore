@@ -12,6 +12,7 @@ import { salesReport } from '../reports/sales';
 import { stockReport } from '../reports/stock';
 import type { EntityFilter, ReportMetrics, ReportScope } from '../reports/types';
 import { businessDate } from '../time';
+import { autocontrolFreshness } from '../hygiene/autocontrol/hint';
 
 const ITEM_CAP = 8;
 
@@ -77,6 +78,7 @@ export interface DashboardBody {
   submissions_failed: AttentionBlock | null;
   cellar_alerts: AttentionBlock | null;
   stock_alerts: AttentionBlock | null;
+  autocontrol: AttentionBlock | null;
 }
 
 interface Scope {
@@ -89,7 +91,7 @@ export async function loadDashboard(writer: Writer, user: UserCtx, url: URL, now
   const requested = parseEntity(url.searchParams.get('entity'));
   const scope = scopeFor(user, requested);
   const today = businessDate(now);
-  const [approvals, deadlines, receivables, alerts, year, verifactu, submissions, stock, cellar] = await Promise.all([
+  const [approvals, deadlines, receivables, alerts, year, verifactu, submissions, stock, cellar, autocontrol] = await Promise.all([
     pendingApprovals(writer, user, scope, now),
     can(user, 'reports.read') || can(user, 'billing.read') ? deadlinesWithin(writer, scope, today) : Promise.resolve(null),
     can(user, 'billing.read') ? overdueReceivables(writer, scope, today) : Promise.resolve(null),
@@ -99,6 +101,7 @@ export async function loadDashboard(writer: Writer, user: UserCtx, url: URL, now
     can(user, 'billing.read') ? failedSubmissions(writer, scope, today) : Promise.resolve(null),
     can(user, 'inventory.read') ? stockGaps(writer, scope) : Promise.resolve(null),
     can(user, 'cellar.read') ? cellarAlerts(writer, scope, today) : Promise.resolve(null),
+    can(user, 'cellar.read') ? autocontrolAlerts(writer, today) : Promise.resolve(null),
   ]);
   return {
     entity: scope.entity,
@@ -111,7 +114,20 @@ export async function loadDashboard(writer: Writer, user: UserCtx, url: URL, now
     submissions_failed: submissions,
     cellar_alerts: cellar,
     stock_alerts: stock,
+    autocontrol,
   };
+}
+
+async function autocontrolAlerts(writer: Writer, today: string): Promise<AttentionBlock | null> {
+  const checks = await autocontrolFreshness(writer, today);
+  if (!checks) return null;
+  return block(checks.filter((check) => check.stale).map((check) => ({
+    id: `autocontrol-${check.kind}`,
+    title: check.title,
+    detail: null,
+    href: check.href,
+    days_left: null,
+  })));
 }
 
 function parseEntity(raw: string | null): EntityFilter {
