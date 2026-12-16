@@ -194,7 +194,7 @@ import {
 import { salesRoutes } from './routes/sales';
 import { getSalesDocuments, getSalesDocumentsExport } from './routes/sales-documents';
 import { SALES_DOCUMENTS_READ } from './core/sales-documents/list';
-import { correctBottled, disposeBottled, stockAdjustment, stockBalances, stockFiscalBalances, stockInspection, stockLotRegister, stockMoves, stockWarehouses, unlabeledBottles } from './routes/stock';
+import { correctBottled, disposeBottled, stockAdjustment, stockAdjustmentPreview, stockAdjustmentReconciliation, stockBalances, stockFiscalBalances, stockInspection, stockLotRegister, stockMoves, stockWarehouses, unlabeledBottles } from './routes/stock';
 import { putValuationSettings, stockValuation, valuationSettings } from './routes/stock-valuation';
 import { listRegulatoryObligations, postSyncObligations } from './routes/regulatory-obligations';
 import {
@@ -708,6 +708,12 @@ export function createApp(deps: AppDeps) {
     })
     .use(catalogRoutes(guardDeps))
     // Existencias (stock): saldos, informe, movimientos y aforos.
+    .post('/v1/stock/adjustments/preview', ({ request }) => stockAdjustmentPreview(deps.writer, request), {
+      beforeHandle: requirePermission(guardDeps, 'inventory.count'),
+    })
+    .get('/v1/stock/adjustments/reconciliation', () => stockAdjustmentReconciliation(deps.writer), {
+      beforeHandle: requirePermission(guardDeps, 'inventory.read'),
+    })
     .post('/v1/stock/adjustments', async ({ request, set }) => {
       const created = await stockAdjustment(deps.writer, request);
       set.status = 201;

@@ -76,6 +76,15 @@ export interface RestWriteDefinition<T> extends RestShape<T> {
   ifMatch?: (current: unknown) => string | null;
   /** One or two sentences for the person, in Spanish. Defaults to the title and the record's label. */
   summary?: (input: T, current: unknown) => string;
+  /**
+   * Extra preview from a compute-only route (a warning, a balance). Shown before the person confirms.
+   * Replaces `summary` when it returns `summary_es`.
+   */
+  forewarn?: (ctx: McpContext, input: T) => Promise<{
+    warnings?: string[];
+    detail?: Record<string, unknown>;
+    summary_es?: string;
+  }>;
   web?: (input: T, body: unknown) => string | null;
 }
 
@@ -437,15 +446,19 @@ export function defineRestWrite<T>(definition: RestWriteDefinition<T>): WriteToo
       const label = labelOf(current);
       const summary = definition.summary?.(input, current)
         ?? `${definition.title}${label ? `: ${label}` : ""}. ¿Confirmas?`;
+      const warned = definition.forewarn ? await definition.forewarn(ctx, input) : null;
+      const warnings = (warned?.warnings ?? []).filter((line) => line.trim() !== "");
       return {
         preview: {
           operation: definition.title,
           route: `${request.method} ${request.path}`,
           record: current === null ? null : compact(current),
           changes: compact(request.upload ? { ...request.upload.form, filename: request.upload.filename } : request.json ?? request.query ?? null),
+          warnings,
+          ...(warned?.detail ?? {}),
         },
         payload: { input, request, current: currentPath ? { path: currentPath, stamp: stampOf(current) } : null },
-        summary_es: summary,
+        summary_es: warned?.summary_es ?? summary,
       };
     },
     commit: async (ctx, payload) => {

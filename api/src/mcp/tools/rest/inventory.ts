@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { AnyTool } from "../../registry";
-import { defineRestRead, defineRestWrite } from "../../rest";
+import { defineRestRead, defineRestWrite, restCall } from "../../rest";
 
 const id = z.guid();
 const code = z.string().regex(/^[A-Z0-9-]{2,20}$/);
@@ -402,12 +402,22 @@ export const inventoryRestTools: readonly AnyTool[] = [
     summary: (input) => `Registrar la entrada de ${input.qty_units} unidades de material con fecha ${input.occurred_at}. ¿Confirmas?`,
     web: () => "/stock",
   }),
+  defineRestRead({
+    name: "inventory_stock_adjust_reconciliation_list",
+    module: "inventory",
+    scope: "inventory.read",
+    title: "Ajustes por conciliar",
+    description: "Ajustes de existencias cuyo efecto en el libro fiscal interno se omitió o dejó el saldo en negativo. Hay que conciliarlos con SILICIE y SISV. No envía nada a la Agencia Tributaria.",
+    input: z.object({}).strict(),
+    route: "GET /v1/stock/adjustments/reconciliation",
+    web: () => "/stock",
+  }),
   defineRestWrite({
     name: "inventory_stock_adjust",
     module: "inventory",
     scope: "inventory.count",
     title: "Ajustar existencias a mano",
-    description: "Suma o resta unidades de un producto en una ubicación y se anota al momento en el libro físico. Si la ubicación está en un depósito fiscal, regulariza solo ese producto; no da de baja el resto del mayor. El motivo es obligatorio y queda en la auditoría.",
+    description: "Suma o resta unidades de un producto en una ubicación y se anota al momento en el libro físico. Si la ubicación está en un depósito fiscal y el vino está envasado, fiscal_mode auto (el defecto) regulariza solo ese producto en el libro fiscal interno; si esa regularización dejaría el saldo en negativo, el ajuste se hace igual pero solo en el físico y la vista previa avisa de que hay que conciliar con SILICIE y SISV. fiscal_mode physical_only no toca el libro fiscal. fiscal_mode post anota la regularización aunque el saldo quede negativo, con el mismo aviso. No envía nada a SILICIE, SISV ni AEAT. El motivo es obligatorio.",
     input: z.object({
       product_id: id,
       lot_id: id.nullable().optional().describe("Obligatorio si el producto exige lote"),
@@ -416,9 +426,29 @@ export const inventoryRestTools: readonly AnyTool[] = [
       qty_units: z.number().int().min(-1_000_000_000).max(1_000_000_000).refine((value) => value !== 0, "Distinto de cero").describe("Positivo entra, negativo sale"),
       reason: z.string().trim().min(3).max(500),
       occurred_at: dayOrInstant,
+      fiscal_mode: z.enum(["auto", "physical_only", "post"]).optional()
+        .describe("auto: si el libro fiscal quedaría en negativo, solo corrige el físico y avisa. physical_only: no toca el libro fiscal. post: anota la regularización aunque el saldo quede negativo. No envía nada a SILICIE, SISV ni AEAT."),
     }).strict(),
     route: "POST /v1/stock/adjustments",
-    summary: (input) => `Ajustar ${input.qty_units} ud el ${input.occurred_at}. Motivo: ${input.reason}. Solo ese producto, sin tocar el resto del depósito. ¿Confirmas?`,
+    alsoCovers: ["POST /v1/stock/adjustments/preview"],
+    summary: (input) => stockAdjustSummary(input, null),
+    forewarn: async (ctx, input) => {
+      const body = await restCall(ctx, { method: "POST", path: "/v1/stock/adjustments/preview", json: input });
+      const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      const warnings = Array.isArray(record.warnings)
+        ? record.warnings.filter((line): line is string => typeof line === "string" && line.trim() !== "")
+        : [];
+      return {
+        warnings,
+        detail: {
+          fiscal_effect: record.fiscal_effect ?? null,
+          needs_reconciliation: record.needs_reconciliation === true,
+          fiscal_balance_ml: record.fiscal_balance_ml ?? null,
+          fiscal_balance_after_ml: record.fiscal_balance_after_ml ?? null,
+        },
+        summary_es: stockAdjustSummary(input, warnings[0] ?? null),
+      };
+    },
     web: () => "/stock",
   }),
   defineRestWrite({
@@ -519,3 +549,16 @@ export const inventoryRestTools: readonly AnyTool[] = [
     web: () => "/stock/almacenes",
   }),
 ];
+
+function stockAdjustSummary(
+  input: { qty_units: number; occurred_at: string; reason: string; fiscal_mode?: "auto" | "physical_only" | "post" },
+  warning: string | null,
+): string {
+  const mode = input.fiscal_mode === "physical_only"
+    ? " Solo stock físico, sin libro fiscal."
+    : input.fiscal_mode === "post"
+      ? " Anota también el libro fiscal, aunque quede en negativo."
+      : "";
+  const note = warning ? ` ${warning}` : "";
+  return `Ajustar ${input.qty_units} ud el ${input.occurred_at}. Motivo: ${input.reason}.${mode}${note} ¿Confirmas?`;
+}

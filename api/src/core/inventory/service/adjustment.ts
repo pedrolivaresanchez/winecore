@@ -1,10 +1,10 @@
 import type { Actor, Writer } from '../../db/writer';
 import { sql } from '../../db/sql';
-import { DomainError, domainError } from '../../errors';
+import { DomainError } from '../../errors';
 import { newId } from '../../ids';
 import { findNegativeBalances } from '../balances';
 import { assertPeriodOpen, isBusinessDate, isInstant, resolveBusinessDate } from '../periods';
-import type { FiscalMove, PeriodLock, StockMove } from '../types';
+import type { FiscalMove, NegativeBalance, PeriodLock, StockMove } from '../types';
 import {
   asInt,
   asTextOrNull,
@@ -15,9 +15,13 @@ import {
   loadLocks,
   loadStockMoves,
   resolveEntity,
+  type Reader,
   uuidOrNull,
   uuidSql,
 } from './rows';
+
+export type FiscalMode = 'auto' | 'physical_only' | 'post';
+export type FiscalEffect = 'none' | 'posted' | 'skipped' | 'posted_negative';
 
 export interface StockAdjustment {
   id: string;
@@ -33,155 +37,338 @@ export interface StockAdjustment {
   reason: string;
   physical_move_id: string;
   fiscal_move_id: string | null;
+  fiscal_mode: FiscalMode;
+  fiscal_effect: FiscalEffect;
+  needs_reconciliation: boolean;
+  fiscal_warning: string | null;
+  warnings: string[];
+  /** Saldo fiscal del mayor antes de este ajuste. Null si no hay efecto fiscal posible. */
+  fiscal_balance_ml: number | null;
+  /** Saldo fiscal del mayor después de la decisión (si se omite, coincide con el anterior). */
+  fiscal_balance_after_ml: number | null;
   created_by: string;
+}
+
+export interface FiscalReconciliationItem {
+  id: string;
+  occurred_at: string;
+  location_id: string;
+  owner_entity_id: string;
+  lot_id: string | null;
+  product_id: string;
+  product_state: string;
+  qty_units: number;
+  volume_ml: number;
+  reason: string;
+  fiscal_mode: string;
+  fiscal_effect: string;
+  fiscal_warning: string | null;
+  created_by: string;
+  created_at: string;
 }
 
 /**
  * Posts one signed quantity for a product at a location. Packaged wine in a
- * tax warehouse also gets a fiscal regularization of that product only.
- * Nothing else in the warehouse is written off.
+ * tax warehouse also gets a fiscal regularization of that product only, unless
+ * that regularization would leave the internal fiscal book negative: a physical
+ * count is never rejected for WC027. The gap is flagged for SILICIE/SISV
+ * reconciliation and nothing is sent to the tax agency.
  */
 export async function postStockAdjustment(writer: Writer, actor: Actor, body: unknown): Promise<StockAdjustment> {
-  if (!isUuid(actor.id)) invalid('El actor no es un usuario.', { created_by: actor.id });
-  const input = objectOf(body);
-  const productId = requireUuid(input.product_id, 'product_id');
-  const locationId = requireUuid(input.location_id, 'location_id');
-  const ownerRaw = typeof input.owner_entity_id === 'string' ? input.owner_entity_id.trim() : '';
-  if (ownerRaw === '') invalid('Falta la sociedad propietaria.', { owner_entity_id: 'Obligatorio' });
-  const lotId = input.lot_id == null || input.lot_id === '' ? null : requireUuid(input.lot_id, 'lot_id');
-  const qty = requireQty(input.qty_units);
-  const reason = requireReason(input.reason);
-  const occurredAt = requireWhen(input.occurred_at);
-  const fiscalDate = isBusinessDate(String(input.occurred_at ?? '').trim())
-    ? String(input.occurred_at).trim()
-    : resolveBusinessDate(occurredAt);
+  const input = parseAdjustment(actor, body, false);
+  return writer.withWrite(actor, async (tx) => {
+    const planned = await planAdjustment(tx, actor, input);
+    const now = new Date().toISOString();
+    tx.write(insertAdjustment(planned, now));
+    tx.audit({ table: 'inventory.stock_adjustment', rowId: planned.id, action: 'INSERT', before: null, after: planned });
+    tx.write(insertStock(planned.physical, now));
+    tx.audit({ table: 'inventory.stock_move', rowId: planned.physical.id ?? '', action: 'INSERT', before: null, after: planned.physical });
+    if (planned.fiscal) {
+      tx.write(insertFiscal(planned.fiscal, now));
+      tx.audit({ table: 'inventory.fiscal_move', rowId: planned.fiscal.id ?? '', action: 'INSERT', before: null, after: planned.fiscal });
+    }
+    return toResult(planned);
+  });
+}
+
+/** Same decision as the commit, without writing. The prepare preview and the stock screen use it. */
+export async function previewStockAdjustment(writer: Writer, actor: Actor, body: unknown): Promise<StockAdjustment> {
+  const input = parseAdjustment(actor, body, true);
+  const planned = await planAdjustment(writer, actor, input);
+  return toResult(planned);
+}
+
+export async function listFiscalReconciliations(writer: Writer): Promise<{ items: FiscalReconciliationItem[]; total: number }> {
+  const rows = await writer.read<Record<string, unknown>>(`
+    SELECT
+      id::VARCHAR AS id,
+      occurred_at::VARCHAR AS occurred_at,
+      location_id::VARCHAR AS location_id,
+      owner_entity_id::VARCHAR AS owner_entity_id,
+      lot_id::VARCHAR AS lot_id,
+      product_id::VARCHAR AS product_id,
+      product_state,
+      qty_units,
+      volume_ml,
+      reason,
+      fiscal_mode,
+      fiscal_effect,
+      fiscal_warning,
+      created_by,
+      created_at::VARCHAR AS created_at
+    FROM inventory.v_fiscal_reconciliation
+    ORDER BY created_at DESC
+    LIMIT 200
+  `);
+  const totals = await writer.read<{ total: number | string }>(`
+    SELECT count(*)::BIGINT AS total FROM inventory.v_fiscal_reconciliation
+  `);
+  return {
+    total: Number(totals[0]?.total ?? 0),
+    items: rows.map((row) => ({
+      id: String(row.id).toLowerCase(),
+      occurred_at: String(row.occurred_at),
+      location_id: String(row.location_id).toLowerCase(),
+      owner_entity_id: String(row.owner_entity_id).toLowerCase(),
+      lot_id: row.lot_id == null ? null : String(row.lot_id).toLowerCase(),
+      product_id: String(row.product_id).toLowerCase(),
+      product_state: String(row.product_state),
+      qty_units: asInt(row.qty_units),
+      volume_ml: asInt(row.volume_ml),
+      reason: String(row.reason),
+      fiscal_mode: String(row.fiscal_mode ?? 'auto'),
+      fiscal_effect: String(row.fiscal_effect ?? 'none'),
+      fiscal_warning: asTextOrNull(row.fiscal_warning),
+      created_by: String(row.created_by),
+      created_at: String(row.created_at),
+    })),
+  };
+}
+
+interface AdjustmentInput {
+  productId: string;
+  locationId: string;
+  ownerRaw: string;
+  lotId: string | null;
+  qty: number;
+  reason: string;
+  occurredAt: string;
+  fiscalDate: string;
+  fiscalMode: FiscalMode;
+}
+
+interface PlannedAdjustment extends StockAdjustment {
+  physical: StockMove;
+  fiscal: FiscalMove | null;
+}
+
+async function planAdjustment(reader: Reader, actor: Actor, input: AdjustmentInput): Promise<PlannedAdjustment> {
+  const products = await reader.read<Record<string, unknown>>(sql`
+    SELECT p.kind, p.is_active, p.requires_lot, p.excise_product_key, p.nc_code,
+           p.alcohol_pct::VARCHAR AS alcohol_pct, f.nominal_volume_ml
+    FROM catalog.product p
+    LEFT JOIN catalog.format f ON f.id = p.format_id
+    WHERE p.id = CAST(${input.productId} AS UUID)
+  `);
+  const product = products[0];
+  if (!product || product.is_active !== true) invalid('El producto no existe.', { product_id: input.productId });
+  const kind = String(product.kind);
+  const nominal = product.nominal_volume_ml == null ? null : asInt(product.nominal_volume_ml);
+  const state = stateOf(kind, nominal);
+  if (product.requires_lot === true && input.lotId === null) invalid('Este producto exige lote.', { lot_id: 'Obligatorio' });
+  if (input.lotId) {
+    const lots = await reader.read(sql`SELECT id FROM inventory.lot WHERE id = CAST(${input.lotId} AS UUID)`);
+    if (lots.length === 0) invalid('El lote no existe.', { lot_id: input.lotId });
+  }
+  const locations = await reader.read<{ tax_warehouse_id: string | null; is_active: boolean }>(sql`
+    SELECT tax_warehouse_id::VARCHAR AS tax_warehouse_id, is_active
+    FROM inventory.location
+    WHERE id = CAST(${input.locationId} AS UUID)
+  `);
+  const location = locations[0];
+  if (!location || location.is_active !== true) invalid('La ubicación no existe.', { location_id: input.locationId });
+  const ownerId = await resolveEntity(reader, input.ownerRaw, 'owner_entity_id');
+
+  const volume = state === 'goods' ? 0 : input.qty * (nominal ?? 0);
+  if (!Number.isSafeInteger(volume)) invalid('El volumen del ajuste no cabe en un entero.', { qty_units: String(input.qty) });
+  const warehouse = location.tax_warehouse_id ? location.tax_warehouse_id.toLowerCase() : null;
   const id = newId();
   const physicalId = newId();
   const fiscalId = newId();
-  const now = new Date().toISOString();
+  const physical: StockMove = {
+    id: physicalId,
+    occurred_at: input.occurredAt,
+    move_type: input.qty > 0 ? 'count_adjust_in' : 'count_adjust_out',
+    location_id: input.locationId,
+    vessel_id: null,
+    owner_entity_id: ownerId,
+    lot_id: input.lotId,
+    product_id: input.productId,
+    product_state: state,
+    qty_units: input.qty,
+    volume_ml: volume,
+    mass_g: 0,
+    loss_kind: null,
+    source_table: 'inventory.stock_adjustment',
+    source_id: id,
+    source_line_id: null,
+    reverses_move_id: null,
+    created_by: actor.id,
+  };
+  const candidate = warehouse && state === 'packaged_labeled'
+    ? fiscalMove({
+      id: fiscalId,
+      warehouse,
+      fiscalDate: input.fiscalDate,
+      moveType: input.qty > 0 ? 'regularization_in' : 'regularization_out',
+      lotId: input.lotId,
+      productId: input.productId,
+      volume,
+      units: input.qty,
+      abv: asTextOrNull(product.alcohol_pct),
+      excise: asTextOrNull(product.excise_product_key),
+      nc: asTextOrNull(product.nc_code),
+      reason: input.reason,
+      actorId: actor.id,
+      adjustmentId: id,
+    })
+    : null;
 
-  return writer.withWrite(actor, async (tx) => {
-    const products = await tx.read<Record<string, unknown>>(sql`
-      SELECT p.kind, p.is_active, p.requires_lot, p.excise_product_key, p.nc_code,
-             p.alcohol_pct::VARCHAR AS alcohol_pct, f.nominal_volume_ml
-      FROM catalog.product p
-      LEFT JOIN catalog.format f ON f.id = p.format_id
-      WHERE p.id = CAST(${productId} AS UUID)
-    `);
-    const product = products[0];
-    if (!product || product.is_active !== true) invalid('El producto no existe.', { product_id: productId });
-    const kind = String(product.kind);
-    const nominal = product.nominal_volume_ml == null ? null : asInt(product.nominal_volume_ml);
-    const state = stateOf(kind, nominal);
-    if (product.requires_lot === true && lotId === null) invalid('Este producto exige lote.', { lot_id: 'Obligatorio' });
-    if (lotId) {
-      const lots = await tx.read(sql`SELECT id FROM inventory.lot WHERE id = CAST(${lotId} AS UUID)`);
-      if (lots.length === 0) invalid('El lote no existe.', { lot_id: lotId });
-    }
-    const locations = await tx.read<{ tax_warehouse_id: string | null; is_active: boolean }>(sql`
-      SELECT tax_warehouse_id::VARCHAR AS tax_warehouse_id, is_active
-      FROM inventory.location
-      WHERE id = CAST(${locationId} AS UUID)
-    `);
-    const location = locations[0];
-    if (!location || location.is_active !== true) invalid('La ubicación no existe.', { location_id: locationId });
-    const ownerId = await resolveEntity(tx, ownerRaw, 'owner_entity_id');
+  const locks = await loadLocks(reader);
+  assertPeriodOpen(input.occurredAt, locks.filter((lock) => lock.ledger === 'physical'));
+  const stockBook = await loadStockMoves(reader, 'TRUE');
+  assertFresh(stockBook, [physical]);
 
-    const volume = state === 'goods' ? 0 : qty * (nominal ?? 0);
-    if (!Number.isSafeInteger(volume)) invalid('El volumen del ajuste no cabe en un entero.', { qty_units: String(qty) });
-    const warehouse = location.tax_warehouse_id ? location.tax_warehouse_id.toLowerCase() : null;
-    const moveType = qty > 0 ? 'count_adjust_in' : 'count_adjust_out';
-    const physical: StockMove = {
-      id: physicalId,
-      occurred_at: occurredAt,
-      move_type: moveType,
-      location_id: locationId,
-      vessel_id: null,
-      owner_entity_id: ownerId,
-      lot_id: lotId,
-      product_id: productId,
-      product_state: state,
-      qty_units: qty,
-      volume_ml: volume,
-      mass_g: 0,
-      loss_kind: null,
-      source_table: 'inventory.stock_adjustment',
-      source_id: id,
-      source_line_id: null,
-      reverses_move_id: null,
-      created_by: actor.id,
+  const fiscalBook = candidate ? await loadFiscalMoves(reader, 'TRUE') : [];
+  const decision = decideFiscal(input.fiscalMode, candidate, fiscalBook);
+  if (decision.fiscal) {
+    assertPeriodOpen(input.fiscalDate, locks.filter((lock): lock is PeriodLock => lock.ledger === 'fiscal'));
+    if (decision.effect !== 'posted_negative') assertFresh(fiscalBook, [decision.fiscal]);
+  }
+
+  const warning = decision.warning;
+  return {
+    id,
+    occurred_at: input.occurredAt,
+    fiscal_date: input.fiscalDate,
+    location_id: input.locationId,
+    owner_entity_id: ownerId,
+    lot_id: input.lotId,
+    product_id: input.productId,
+    product_state: state,
+    qty_units: input.qty,
+    volume_ml: volume,
+    reason: input.reason,
+    physical_move_id: physicalId,
+    fiscal_move_id: decision.fiscal?.id ?? null,
+    fiscal_mode: input.fiscalMode,
+    fiscal_effect: decision.effect,
+    needs_reconciliation: decision.needsReconciliation,
+    fiscal_warning: warning,
+    warnings: warning ? [warning] : [],
+    fiscal_balance_ml: decision.balanceMl,
+    fiscal_balance_after_ml: decision.balanceAfterMl,
+    created_by: actor.id,
+    physical,
+    fiscal: decision.fiscal,
+  };
+}
+
+function toResult(planned: PlannedAdjustment): StockAdjustment {
+  const { physical: _physical, fiscal: _fiscal, ...result } = planned;
+  return result;
+}
+
+function decideFiscal(
+  mode: FiscalMode,
+  candidate: FiscalMove | null,
+  book: readonly FiscalMove[],
+): {
+  fiscal: FiscalMove | null;
+  effect: FiscalEffect;
+  warning: string | null;
+  needsReconciliation: boolean;
+  balanceMl: number | null;
+  balanceAfterMl: number | null;
+} {
+  if (!candidate) {
+    return {
+      fiscal: null,
+      effect: 'none',
+      warning: null,
+      needsReconciliation: false,
+      balanceMl: null,
+      balanceAfterMl: null,
     };
-    const fiscal = warehouse && state === 'packaged_labeled'
-      ? fiscalMove({
-        id: fiscalId,
-        warehouse,
-        fiscalDate,
-        moveType: qty > 0 ? 'regularization_in' : 'regularization_out',
-        lotId,
-        productId,
-        volume,
-        units: qty,
-        abv: asTextOrNull(product.alcohol_pct),
-        excise: asTextOrNull(product.excise_product_key),
-        nc: asTextOrNull(product.nc_code),
-        reason,
-        actorId: actor.id,
-        adjustmentId: id,
-      })
-      : null;
-
-    const locks = await loadLocks(tx);
-    assertPeriodOpen(occurredAt, locks.filter((lock) => lock.ledger === 'physical'));
-    if (fiscal) assertPeriodOpen(fiscalDate, locks.filter((lock): lock is PeriodLock => lock.ledger === 'fiscal'));
-    const stockBook = await loadStockMoves(tx, 'TRUE');
-    const fiscalBook = fiscal ? await loadFiscalMoves(tx, 'TRUE') : [];
-    assertFresh(stockBook, [physical]);
-    if (fiscal) assertFresh(fiscalBook, [fiscal]);
-
-    const stored = {
-      id,
-      occurred_at: occurredAt,
-      fiscal_date: fiscalDate,
-      location_id: locationId,
-      owner_entity_id: ownerId,
-      lot_id: lotId,
-      product_id: productId,
-      product_state: state,
-      qty_units: qty,
-      volume_ml: volume,
-      reason,
-      physical_move_id: physicalId,
-      fiscal_move_id: fiscal ? fiscalId : null,
-      created_by: actor.id,
+  }
+  const current = fiscalBalanceMl(book, candidate);
+  const projected = current + candidate.volume_ml;
+  const caused = causedFiscal(book, candidate);
+  const wouldNegative = caused.length > 0;
+  const klass = className(candidate.product_class);
+  if (mode === 'physical_only' || (mode === 'auto' && wouldNegative)) {
+    const warning = wouldNegative
+      ? `El libro fiscal de ${klass} pasaría de ${liters(current)} a ${liters(projected)}. El ajuste corrige solo el stock físico y queda pendiente de conciliar con SILICIE y SISV.`
+      : `Este ajuste no anota el libro fiscal de ${klass}. Hay que conciliarlo con SILICIE y SISV; no se envía nada.`;
+    return {
+      fiscal: null,
+      effect: 'skipped',
+      warning,
+      needsReconciliation: true,
+      balanceMl: current,
+      balanceAfterMl: current,
     };
-    tx.write(`
-      INSERT INTO inventory.stock_adjustment (
-        id, occurred_at, location_id, owner_entity_id, lot_id, product_id, product_state,
-        qty_units, volume_ml, reason, created_by, created_at
-      ) VALUES (
-        ${uuidSql(id)},
-        CAST(${lit(occurredAt)} AS TIMESTAMPTZ),
-        ${uuidSql(locationId)},
-        ${uuidSql(ownerId)},
-        ${uuidOrNull(lotId)},
-        ${uuidSql(productId)},
-        ${lit(state)},
-        ${qty},
-        ${volume},
-        ${lit(reason)},
-        ${lit(actor.id)},
-        CAST(${lit(now)} AS TIMESTAMPTZ)
-      )
-    `);
-    tx.audit({ table: 'inventory.stock_adjustment', rowId: id, action: 'INSERT', before: null, after: stored });
-    tx.write(insertStock(physical, now));
-    tx.audit({ table: 'inventory.stock_move', rowId: physicalId, action: 'INSERT', before: null, after: physical });
-    if (fiscal) {
-      tx.write(insertFiscal(fiscal, now));
-      tx.audit({ table: 'inventory.fiscal_move', rowId: fiscalId, action: 'INSERT', before: null, after: fiscal });
-    }
-    return stored;
-  });
+  }
+  if (wouldNegative) {
+    return {
+      fiscal: candidate,
+      effect: 'posted_negative',
+      warning: `El libro fiscal de ${klass} queda en ${liters(projected)}. Hay que conciliarlo con SILICIE y SISV; no se envía nada.`,
+      needsReconciliation: true,
+      balanceMl: current,
+      balanceAfterMl: projected,
+    };
+  }
+  return {
+    fiscal: candidate,
+    effect: 'posted',
+    warning: null,
+    needsReconciliation: false,
+    balanceMl: current,
+    balanceAfterMl: projected,
+  };
+}
+
+function fiscalBalanceMl(moves: readonly FiscalMove[], sample: FiscalMove): number {
+  return moves.reduce((sum, move) => sameFiscalKey(move, sample) ? sum + move.volume_ml : sum, 0);
+}
+
+function sameFiscalKey(move: FiscalMove, sample: FiscalMove): boolean {
+  return move.tax_warehouse_id === sample.tax_warehouse_id
+    && move.product_class === sample.product_class
+    && (move.excise_product_key ?? null) === (sample.excise_product_key ?? null);
+}
+
+function causedFiscal(existing: readonly FiscalMove[], added: FiscalMove): NegativeBalance[] {
+  const before = new Set(findNegativeBalances(existing).map((row) => row.message));
+  return findNegativeBalances([...existing, added]).filter((row) => row.code === 'WC027' && !before.has(row.message));
+}
+
+function className(productClass: string): string {
+  if (productClass === 'packaged') return 'envasado';
+  if (productClass === 'bulk_wood') return 'granel en madera';
+  if (productClass === 'bulk') return 'granel';
+  return productClass;
+}
+
+function liters(ml: number): string {
+  const digits = ml % 10 === 0 ? 2 : 3;
+  const text = new Intl.NumberFormat('es-ES', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    signDisplay: 'exceptZero',
+  }).format(ml / 1000);
+  return `${text} L`;
 }
 
 function fiscalMove(input: {
@@ -241,6 +428,33 @@ function assertFresh(
   const first = caused[0];
   if (!first) return;
   throw new DomainError(first.code, 422, first.message, undefined, { at: first.at });
+}
+
+function insertAdjustment(planned: PlannedAdjustment, now: string): string {
+  return `
+    INSERT INTO inventory.stock_adjustment (
+      id, occurred_at, location_id, owner_entity_id, lot_id, product_id, product_state,
+      qty_units, volume_ml, reason, fiscal_mode, fiscal_effect, needs_reconciliation, fiscal_warning,
+      created_by, created_at
+    ) VALUES (
+      ${uuidSql(planned.id)},
+      CAST(${lit(planned.occurred_at)} AS TIMESTAMPTZ),
+      ${uuidSql(planned.location_id)},
+      ${uuidSql(planned.owner_entity_id)},
+      ${uuidOrNull(planned.lot_id)},
+      ${uuidSql(planned.product_id)},
+      ${lit(planned.product_state)},
+      ${planned.qty_units},
+      ${planned.volume_ml},
+      ${lit(planned.reason)},
+      ${lit(planned.fiscal_mode)},
+      ${lit(planned.fiscal_effect)},
+      ${lit(planned.needs_reconciliation)},
+      ${lit(planned.fiscal_warning)},
+      ${lit(planned.created_by)},
+      CAST(${lit(now)} AS TIMESTAMPTZ)
+    )
+  `;
 }
 
 function insertStock(move: StockMove, now: string): string {
@@ -318,9 +532,32 @@ function normalizeAbv(value: string | null): string | null {
   return value;
 }
 
+function parseAdjustment(actor: Actor, body: unknown, preview: boolean): AdjustmentInput {
+  if (!isUuid(actor.id)) invalid('El actor no es un usuario.', { created_by: actor.id });
+  const input = objectOf(body);
+  const occurredRaw = String(input.occurred_at ?? '').trim();
+  return {
+    productId: requireUuid(input.product_id, 'product_id'),
+    locationId: requireUuid(input.location_id, 'location_id'),
+    ownerRaw: requireOwner(input.owner_entity_id),
+    lotId: input.lot_id == null || input.lot_id === '' ? null : requireUuid(input.lot_id, 'lot_id'),
+    qty: requireQty(input.qty_units),
+    reason: preview ? reasonForPreview(input.reason) : requireReason(input.reason),
+    occurredAt: requireWhen(input.occurred_at),
+    fiscalDate: isBusinessDate(occurredRaw) ? occurredRaw : resolveBusinessDate(requireWhen(input.occurred_at)),
+    fiscalMode: fiscalModeOf(input.fiscal_mode),
+  };
+}
+
 function objectOf(body: unknown): Record<string, unknown> {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) invalid('El ajuste no es válido.', { body: 'Objeto esperado' });
   return body as Record<string, unknown>;
+}
+
+function requireOwner(value: unknown): string {
+  const ownerRaw = typeof value === 'string' ? value.trim() : '';
+  if (ownerRaw === '') invalid('Falta la sociedad propietaria.', { owner_entity_id: 'Obligatorio' });
+  return ownerRaw;
 }
 
 function requireUuid(value: unknown, field: string): string {
@@ -341,6 +578,19 @@ function requireReason(value: unknown): string {
   const text = value.trim();
   if (text.length < 3 || text.length > 500) invalid('El motivo debe tener entre 3 y 500 caracteres.', { reason: 'Entre 3 y 500 caracteres' });
   return text;
+}
+
+function reasonForPreview(value: unknown): string {
+  if (typeof value !== 'string') return 'Vista previa del ajuste';
+  const text = value.trim();
+  if (text.length < 3 || text.length > 500) return 'Vista previa del ajuste';
+  return text;
+}
+
+function fiscalModeOf(value: unknown): FiscalMode {
+  if (value === undefined || value === null || value === '') return 'auto';
+  if (value === 'auto' || value === 'physical_only' || value === 'post') return value;
+  invalid('El modo fiscal no es válido.', { fiscal_mode: 'auto, physical_only o post' });
 }
 
 function requireWhen(value: unknown): string {

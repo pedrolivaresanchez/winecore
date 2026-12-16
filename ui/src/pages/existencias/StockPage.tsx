@@ -29,6 +29,7 @@ import { asApiError, usePagedList } from '@/pages/existencias/use-list'
 import { formatMl, formatUnits } from '@/pages/existencias/volume'
 import { Box, DownloadSimple, MoreVertical } from '@/ui/icons'
 import {
+  Alert,
   Button,
   DataGrid,
   DatePicker,
@@ -146,12 +147,33 @@ export function StockPage({ me }: { me: Me }) {
   })
   const [materialsOn, setMaterialsOn] = useState(false)
   const [adjusting, setAdjusting] = useState(false)
+  const [reconcile, setReconcile] = useState<{ total: number; warning: string | null }>({ total: 0, warning: null })
   const [materialRows, setMaterialRows] = useState<MaterialRow[]>([])
   const [materialLoading, setMaterialLoading] = useState(false)
   const hiddenPhysical = useHiddenColumns('winecore.columns.stock', COLUMN_IDS, phone ? PHONE_PHYSICAL_HIDDEN : ['owner'])
   const hiddenFiscal = useHiddenColumns('winecore.columns.stock-fiscal', FISCAL_IDS, phone ? PHONE_FISCAL_HIDDEN : [])
   const before = isBeforeStockEpoch(at)
   const canCount = allows(me, 'inventory.count')
+  const canRead = allows(me, 'inventory.read')
+
+  useEffect(() => {
+    if (!canRead || adjusting) return
+    let active = true
+    api<{ total: number; items: { fiscal_warning: string | null }[] }>('/v1/stock/adjustments/reconciliation')
+      .then((body) => {
+        if (!active) return
+        setReconcile({
+          total: body.total,
+          warning: body.items.find((row) => row.fiscal_warning)?.fiscal_warning ?? null,
+        })
+      })
+      .catch(() => {
+        if (active) setReconcile({ total: 0, warning: null })
+      })
+    return () => {
+      active = false
+    }
+  }, [canRead, adjusting])
 
   const physicalPath = before || book !== 'physical' || materials ? null : balancesPath({ at, locationId, ownerEntityId: ownerId, state })
   const fiscalPath = before || book !== 'fiscal' ? null : fiscalBalancesPath({ at, legalEntityId: ownerId })
@@ -519,12 +541,24 @@ export function StockPage({ me }: { me: Me }) {
         open={adjusting}
         catalog={catalog}
         onClose={() => setAdjusting(false)}
-        onSaved={() => {
+        onSaved={(warning) => {
           setAdjusting(false)
-          toast(copy.stock.adjustSaved)
+          toast(copy.stock.adjustSaved, warning ? { tone: 'warning', description: warning } : undefined)
           reload()
         }}
       />
+      {reconcile.total > 0 ? (
+        <div className="px-4 pt-3">
+          <Alert tone="warning" className="items-start">
+            <span>
+              {reconcile.total === 1
+                ? copy.stock.fiscalPendingOne
+                : fill(copy.stock.fiscalPending, { count: String(reconcile.total) })}
+              {reconcile.warning ? ` ${reconcile.warning}` : ''}
+            </span>
+          </Alert>
+        </div>
+      ) : null}
       {before ? (
         <div className="flex min-h-0 flex-1 items-center justify-center">
           <EmptyState

@@ -11,13 +11,21 @@ import {
 } from '../core/inventory/service/stock.service';
 import { unlabeledMap, warehouseLayout } from '../core/inventory/bottled-layout';
 import { correctPlacement, disposePlacement } from '../core/inventory/bottled-ledger';
-import { postStockAdjustment } from '../core/inventory/service/adjustment';
+import { listFiscalReconciliations, postStockAdjustment, previewStockAdjustment } from '../core/inventory/service/adjustment';
 import { registerBottledLot } from '../core/inventory/service/lot-register';
 import { actorFrom, readJson } from './stock-http';
 import { balanceQuery, fiscalQuery, formatOf, moveQuery } from './stock-http';
 
 export async function stockAdjustment(writer: Writer, request: Request) {
   return postStockAdjustment(writer, actorFrom(request), await readJson(request));
+}
+
+export async function stockAdjustmentPreview(writer: Writer, request: Request) {
+  return previewStockAdjustment(writer, actorFrom(request), await readJson(request));
+}
+
+export async function stockAdjustmentReconciliation(writer: Writer) {
+  return listFiscalReconciliations(writer);
 }
 
 export async function stockLotRegister(writer: Writer, request: Request) {
