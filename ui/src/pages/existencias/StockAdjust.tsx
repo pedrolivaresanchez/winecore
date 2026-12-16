@@ -3,7 +3,7 @@ import { Field } from '@/components/Field'
 import { copy } from '@/i18n'
 import { ApiError, api } from '@/lib/api'
 import type { Catalog } from '@/pages/existencias/adapt'
-import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, Input, Select, Textarea } from '@/ui'
+import { Alert, Button, Dialog, DialogBody, DialogFooter, DialogHeader, Input, Select, Textarea } from '@/ui'
 
 type Row = Record<string, unknown>
 
@@ -21,7 +21,7 @@ export function StockAdjust({
   open: boolean
   catalog: Catalog
   onClose: () => void
-  onSaved: () => void
+  onSaved: (warning: string | null) => void
 }) {
   const [productId, setProductId] = useState('')
   const [lotId, setLotId] = useState('')
@@ -30,6 +30,8 @@ export function StockAdjust({
   const [qty, setQty] = useState('')
   const [reason, setReason] = useState('')
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fiscalMode, setFiscalMode] = useState<'auto' | 'physical_only' | 'post'>('auto')
+  const [warning, setWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [products, setProducts] = useState<{ id: string; name: string; sku: string }[]>([])
@@ -65,6 +67,45 @@ export function StockAdjust({
       active = false
     }
   }, [open])
+  useEffect(() => {
+    if (!open) return
+    const units = Number(qty)
+    if (!productId || !locationId || !ownerId || !Number.isInteger(units) || units === 0) {
+      setWarning(null)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      api<{ warnings?: string[] }>('/v1/stock/adjustments/preview', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          product_id: productId,
+          lot_id: lotId || null,
+          location_id: locationId,
+          owner_entity_id: ownerId,
+          qty_units: units,
+          reason: reason.trim().length >= 3 ? reason.trim() : 'Vista previa del ajuste',
+          occurred_at: day,
+          fiscal_mode: fiscalMode,
+        }),
+      })
+        .then((body) => {
+          if (controller.signal.aborted) return
+          const text = body.warnings?.find((line) => line.trim() !== '') ?? null
+          setWarning(text)
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted || (caught instanceof DOMException && caught.name === 'AbortError')) return
+          setWarning(null)
+        })
+    }, 250)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [open, productId, lotId, locationId, ownerId, qty, reason, day, fiscalMode])
   const owners = useMemo(
     () => [...catalog.entities.entries()].filter(([, entity]) => entity.code === 'PO' || entity.code === 'CVPO'),
     [catalog.entities],
@@ -73,12 +114,15 @@ export function StockAdjust({
   function close() {
     if (saving) return
     setError(null)
+    setWarning(null)
+    setFiscalMode('auto')
     onClose()
   }
 
   return (
     <Dialog open={open} onClose={close} labelledBy="ajuste-titulo" size="sm">
       <form
+        className="flex min-h-0 flex-1 flex-col"
         onSubmit={(event) => {
           event.preventDefault()
           const units = Number(qty)
@@ -107,11 +151,13 @@ export function StockAdjust({
               qty_units: units,
               reason: reason.trim(),
               occurred_at: day,
+              fiscal_mode: fiscalMode,
             }),
           })
-            .then(() => {
+            .then((saved) => {
               setSaving(false)
-              onSaved()
+              const posted = saved as { warnings?: string[] }
+              onSaved(posted.warnings?.find((line) => line.trim() !== '') ?? null)
             })
             .catch((caught: unknown) => {
               setSaving(false)
@@ -163,8 +209,20 @@ export function StockAdjust({
             <Field id="ajuste-motivo" label={copy.stock.adjustReasonLabel}>
               <Textarea id="ajuste-motivo" value={reason} onChange={(event) => setReason(event.target.value)} />
             </Field>
+            <Field id="ajuste-fiscal" label={copy.stock.adjustFiscal} hint={copy.stock.adjustFiscalHint}>
+              <Select id="ajuste-fiscal" value={fiscalMode} onChange={(event) => setFiscalMode(event.target.value as 'auto' | 'physical_only' | 'post')}>
+                <option value="auto">{copy.stock.adjustFiscalAuto}</option>
+                <option value="physical_only">{copy.stock.adjustFiscalPhysical}</option>
+                <option value="post">{copy.stock.adjustFiscalPost}</option>
+              </Select>
+            </Field>
           </div>
         </DialogBody>
+        {warning ? (
+          <div className="shrink-0 px-4 pb-1 sm:px-6">
+            <Alert tone="warning" className="items-start">{warning}</Alert>
+          </div>
+        ) : null}
         <DialogFooter error={error}>
           <Button type="button" variant="secondary" size="sm" onClick={close}>{copy.stock.cancel}</Button>
           <Button type="submit" size="sm" loading={saving}>{copy.stock.adjust}</Button>

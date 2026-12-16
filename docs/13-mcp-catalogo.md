@@ -1,6 +1,6 @@
 # 13 · Catálogo de herramientas MCP
 
-> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 451 herramientas, 222 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
+> Generado con `bun run scripts/mcp-catalog.ts` (en `api/`). 452 herramientas, 222 de escritura en dos pasos (`_prepare` y `_commit`). Reglas y exclusiones: `13-mcp.md`.
 
 ## Sistema y búsqueda (15)
 
@@ -267,7 +267,7 @@
 | `purchasing_expenses_export_csv` | lectura | Libro de facturas recibidas (CSV) |
 | `purchasing_expenses_list` | lectura | Gastos |
 
-## Stock, aforos y ubicaciones (30)
+## Stock, aforos y ubicaciones (31)
 
 | Herramienta | Tipo | Qué hace |
 |---|---|---|
@@ -294,6 +294,7 @@
 | `inventory_movements_list` | lectura | Movimientos |
 | `inventory_reconcile_physical_fiscal` | lectura | Cuadre físico y fiscal |
 | `inventory_stock_adjust_prepare` / `_commit` | escritura | Ajustar existencias a mano |
+| `inventory_stock_adjust_reconciliation_list` | lectura | Ajustes por conciliar |
 | `inventory_stock_at` | lectura | Stock a una fecha |
 | `inventory_stock_balances_list` | lectura | Existencias físicas |
 | `inventory_stock_moves_list` | lectura | Movimientos de stock |
