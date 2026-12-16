@@ -1,37 +1,13 @@
 -- Ajuste manual de existencias: el libro fiscal interno no bloquea un recuento físico.
--- fiscal_effect: none (no había efecto), posted (regularización anotada),
--- skipped (no se anotó; hay que conciliar), posted_negative (se anotó con saldo negativo).
--- No envía nada a SILICIE, SISV ni AEAT. DuckDB 1.5 no admite ADD CONSTRAINT.
+-- fiscal_mode: auto, physical_only o post.
+-- No envía nada a SILICIE, SISV ni AEAT.
+--
+-- La KB de Timbal rechaza ADD COLUMN ... DEFAULT dentro de la transacción de migrate.ts
+-- (cambia current_transaction_invalidation_policy y la configuración está bloqueada).
+-- DuckDB tampoco admite dos ALTER TABLE de la misma tabla en esa transacción si ya hay filas.
+-- Cada columna va en su propio fichero, con el patrón de 0048: añadir, rellenar y después el DEFAULT.
+-- El resto: 0060 (fiscal_effect), 0061 (needs_reconciliation) y 0062 (aviso y vista).
 
-ALTER TABLE inventory.stock_adjustment ADD COLUMN fiscal_mode VARCHAR DEFAULT 'auto';
-ALTER TABLE inventory.stock_adjustment ADD COLUMN fiscal_effect VARCHAR DEFAULT 'none';
-ALTER TABLE inventory.stock_adjustment ADD COLUMN needs_reconciliation BOOLEAN DEFAULT FALSE;
-ALTER TABLE inventory.stock_adjustment ADD COLUMN fiscal_warning VARCHAR;
-
-UPDATE inventory.stock_adjustment
-SET fiscal_effect = 'posted'
-WHERE id IN (
-  SELECT source_id
-  FROM inventory.fiscal_move
-  WHERE source_table = 'inventory.stock_adjustment'
-);
-
-CREATE VIEW inventory.v_fiscal_reconciliation AS
-SELECT
-  id,
-  occurred_at,
-  location_id,
-  owner_entity_id,
-  lot_id,
-  product_id,
-  product_state,
-  qty_units,
-  volume_ml,
-  reason,
-  fiscal_mode,
-  fiscal_effect,
-  fiscal_warning,
-  created_by,
-  created_at
-FROM inventory.stock_adjustment
-WHERE needs_reconciliation;
+ALTER TABLE inventory.stock_adjustment ADD COLUMN fiscal_mode VARCHAR;
+UPDATE inventory.stock_adjustment SET fiscal_mode = 'auto';
+ALTER TABLE inventory.stock_adjustment ALTER COLUMN fiscal_mode SET DEFAULT 'auto';
