@@ -250,6 +250,16 @@ function attentionRows(data: Dashboard): AttentionRow[] {
       warn: true,
     })
   }
+  if (data.autocontrol && data.autocontrol.count > 0) {
+    rows.push({
+      id: 'autocontrol',
+      label: copy.panel.autocontrol,
+      href: firstHref(data.autocontrol) ?? '/bodega/higiene/autocontrol',
+      count: data.autocontrol.count,
+      hint: leadOf(data.autocontrol) ?? copy.panel.autocontrol,
+      warn: true,
+    })
+  }
   if (data.verifactu) {
     const { count, since } = data.verifactu
     rows.push({

@@ -20,6 +20,7 @@ import { cellarRestTools } from "./rest/cellar";
 import { contactsRestTools } from "./rest/contacts";
 import { financeRestTools } from "./rest/finance";
 import { hygieneRestTools } from "./rest/hygiene";
+import { autocontrolRestTools } from "./rest/autocontrol";
 import { inventoryRestTools } from "./rest/inventory";
 import { lotsRestTools } from "./rest/lots";
 import { purchasingRestTools } from "./rest/purchasing";
@@ -78,6 +79,7 @@ export const restTools: readonly AnyTool[] = [
   ...cellarRestTools,
   ...lotsRestTools,
   ...hygieneRestTools,
+  ...autocontrolRestTools,
   ...vineyardRestTools,
   ...tastingRestTools,
   ...regulatoryRestTools,
