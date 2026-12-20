@@ -43,6 +43,8 @@ function asProduct(raw: Product & { is_gtin_current?: boolean }): Product {
     is_stock_tracked: raw.is_stock_tracked ?? true,
     requires_lot: raw.requires_lot ?? raw.kind === "wine",
     is_active: raw.is_active ?? true,
+    has_movements: raw.has_movements ?? false,
+    warnings: raw.warnings ?? [],
     legacy_refs: raw.legacy_refs ?? {},
     on_hand_qty: text(raw.on_hand_qty),
     customer_item_codes: raw.customer_item_codes ?? [],

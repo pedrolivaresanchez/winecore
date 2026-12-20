@@ -106,6 +106,8 @@ export type Lot = {
   status: "active" | "depleted" | "closed" | string;
   origin: string;
   notes: string | null;
+  has_movements?: boolean;
+  warnings?: string[];
   positions: {
     vessel_code: string | null;
     volume_ml: number;

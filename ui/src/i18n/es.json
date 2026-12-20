@@ -1353,7 +1353,9 @@
     "backProducts": "Productos",
     "backWines": "Vinos",
     "backFormats": "Formatos",
-    "backTariffs": "Tarifas"
+    "backTariffs": "Tarifas",
+    "identityMoves": "Este producto tiene movimientos",
+    "identityMovesHint": "Puedes corregir el vino, la añada y el formato. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV."
   },
   "cellar": {
     "vessels": "Depósitos",
@@ -1408,6 +1410,8 @@
     "emptyPlace": "No está en ningún depósito.",
     "originLot": "Lote de origen, sin padres.",
     "where": "Dónde está",
+    "lotMoves": "Este lote tiene movimientos",
+    "lotMovesHint": "Puedes corregir el código, la añada y los datos del lote. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV.",
     "composition": "Composición",
     "newOperation": "Nueva operación",
     "confirm": "Confirmar",
@@ -1780,7 +1784,7 @@
     "needLocation": "Elige al menos una ubicación.",
     "countedAt": "Fecha del recuento",
     "cutoff": "Fecha de corte",
-    "cutoffHint": "Queda fijada el 31/12/2026, 23:59.",
+    "cutoffHint": "Elige la fecha del aforo de arranque.",
     "kind": "Tipo",
     "dateClear": "Quitar",
     "dateToday": "Hoy",

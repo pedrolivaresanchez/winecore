@@ -161,6 +161,23 @@ describe('MCP · lotes y enología', () => {
     expect((tastings.items as unknown[]).length).toBe(1);
   });
 
+  test('corrige la añada del lote aunque tenga movimientos, con aviso', async () => {
+    const before = await read('cellar_lot_detail_get', { code: 'L25SINT' });
+    expect(before.has_movements).toBe(true);
+    const prepared = await tool('cellar_lot_update_prepare', { code: 'L25SINT', vintage: 2024, notes: 'Añada corregida' });
+    expect(prepared.error ? JSON.stringify(prepared.data) : 'ok').toBe('ok');
+    expect((prepared.data.preview as Data).warnings).toEqual([
+      'Este lote tiene movimientos. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV.',
+    ]);
+    const committed = await tool('cellar_lot_update_commit', { confirmation_token: prepared.data.confirmation_token });
+    expect(committed.error ? JSON.stringify(committed.data) : 'ok').toBe('ok');
+    expect(committed.data.vintage).toBe(2024);
+    expect(committed.data.notes).toBe('Añada corregida');
+    expect((committed.data.warnings as string[] | undefined)?.[0]).toContain('movimientos');
+    const after = await read('cellar_lot_detail_get', { code: 'L25SINT' });
+    expect(after.vintage).toBe(2024);
+  });
+
   test('diseño, receta desde el lote, edición y publicación; el diseño cambiado a mitad se rechaza', async () => {
     await write('cellar_lot_design_update', { code: 'L25SINT', design });
     const created = await write('cellar_lot_recipe_create', { code: 'L25SINT', name: 'Receta sintética' });

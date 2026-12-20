@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { domainError } from "../../../core/errors";
 import type { AnyTool } from "../../registry";
-import { defineRestRead, defineRestWrite } from "../../rest";
+import { defineRestRead, defineRestWrite, restCall } from "../../rest";
 
 const id = z.guid();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("AAAA-MM-DD");
@@ -325,7 +325,7 @@ export const catalogRestTools: readonly AnyTool[] = [
     module: "catalog",
     scope: "catalog.write",
     title: "Editar producto",
-    description: "Cambia datos del producto; solo hace falta mandar lo que cambia (null borra un dato opcional). Para archivarlo manda is_active false y para recuperarlo true. Con movimientos de stock, el vino, la añada y el formato ya no se cambian.",
+    description: "Cambia datos del producto; solo hace falta mandar lo que cambia (null borra un dato opcional). Para archivarlo manda is_active false y para recuperarlo true. El vino, la añada, el formato y el grado se pueden corregir aunque haya movimientos: el cambio queda en el historial y, si toca existencias, la respuesta avisa sin bloquear.",
     input: z.object({ id, changes: productChanges }).strict(),
     route: "PATCH /v1/products/:id",
     current: { route: "GET /v1/products/:id" },
@@ -337,6 +337,19 @@ export const catalogRestTools: readonly AnyTool[] = [
       }
       if (input.changes.is_active === true) return `Recuperar el producto archivado ${label}. ¿Confirmas?`;
       return `Editar producto: ${label}. ¿Confirmas?`;
+    },
+    forewarn: async (ctx, input) => {
+      const identity = input.changes.wine_id !== undefined
+        || input.changes.vintage !== undefined
+        || input.changes.format_id !== undefined
+        || input.changes.alcohol_pct !== undefined;
+      if (!identity) return { warnings: [] };
+      const current = await restCall(ctx, { method: "GET", path: `/v1/products/${input.id}` });
+      const moved = current && typeof current === "object" && (current as { has_movements?: boolean }).has_movements === true;
+      if (!moved) return { warnings: [] };
+      return {
+        warnings: ["Este producto tiene movimientos. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV."],
+      };
     },
     web: productLink,
   }),

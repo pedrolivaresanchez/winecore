@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { AnyTool } from "../../registry";
-import { defineRestRead, defineRestWrite } from "../../rest";
+import { defineRestRead, defineRestWrite, restCall } from "../../rest";
 
 const id = z.string().uuid();
 const lotCode = z.string().trim().min(2).max(40).describe("Código del lote, p. ej. L25SINT");
@@ -125,6 +125,43 @@ export const lotsRestTools: readonly AnyTool[] = [
     version_no: z.number().int().min(1).max(9999).optional().describe("Versión de la receta; por defecto la última"),
   }),
 
+  defineRestWrite({
+    name: "cellar_lot_update",
+    module: "cellar",
+    scope: "cellar.operate",
+    title: "Corregir lote",
+    description: "Corrige el código, la añada, el vino (vía producto), las notas o si es ecológico. Se puede hacer aunque el lote tenga movimientos: el cambio queda en el historial y, si toca existencias, la respuesta avisa sin bloquear. El grado del vino se corrige en el producto.",
+    input: z.object({
+      code: lotCode,
+      next_code: lotCode.optional().describe("Código nuevo; si no se manda, se deja el actual"),
+      vintage: z.number().int().min(1990).max(2100).nullable().optional().describe("Añada; null si el lote no tiene un solo año"),
+      product_id: id.nullable().optional().describe("Producto de vino al que apunta el lote; null quita el vino"),
+      notes: z.string().max(2000).nullable().optional(),
+      is_organic: z.boolean().optional(),
+    }).strict(),
+    route: "PATCH /v1/lots/:code",
+    current: { route: "GET /v1/lots/:code" },
+    send: (input) => ({
+      ...(input.next_code ? { code: input.next_code } : {}),
+      ...(input.vintage !== undefined ? { vintage: input.vintage } : {}),
+      ...(input.product_id !== undefined ? { product_id: input.product_id } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...(input.is_organic !== undefined ? { is_organic: input.is_organic } : {}),
+    }),
+    summary: (input, current) => {
+      const label = current && typeof current === "object" && "code" in current ? String((current as { code: unknown }).code) : input.code;
+      return `Corregir el lote ${label}. El cambio queda en el historial. ¿Confirmas?`;
+    },
+    forewarn: async (ctx, input) => {
+      const current = await restCall(ctx, { method: "GET", path: `/v1/lots/${encodeURIComponent(input.code)}` });
+      const moved = current && typeof current === "object" && (current as { has_movements?: boolean }).has_movements === true;
+      if (!moved) return { warnings: [] };
+      return {
+        warnings: ["Este lote tiene movimientos. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV."],
+      };
+    },
+    web: (input) => `/bodega/lotes/${encodeURIComponent(input.next_code ?? input.code)}`,
+  }),
   defineRestWrite({
     name: "cellar_lot_design_update",
     module: "cellar",
