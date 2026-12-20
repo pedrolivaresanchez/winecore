@@ -10,7 +10,6 @@ import { ApiError } from '@/lib/api'
 import { entityName } from '@/lib/labels'
 import { allows } from '@/lib/permissions'
 import { iconStroke } from '@/lib/motion'
-import { formatDateTime } from '@/lib/format'
 import type { Me } from '@/lib/types'
 import { toCount } from '@/pages/existencias/adapt'
 import { createCount, ownerEntityId, type CountKind, type StockLocation } from '@/pages/existencias/api'
@@ -21,7 +20,7 @@ import { COUNT_KINDS } from '@/pages/existencias/labels'
 import { OPENING_COUNT_ISO, madridInputToIso } from '@/pages/existencias/time'
 import { useList } from '@/pages/existencias/use-list'
 import { ArrowLeft } from '@/ui/icons'
-import { Button, Checkbox, Chip, DatePicker, Drawer, DrawerBody, DrawerHeader, Input, Select, Textarea, useToast } from '@/ui'
+import { Button, Checkbox, Chip, DatePicker, Drawer, DrawerBody, DrawerHeader, Select, Textarea, useToast } from '@/ui'
 
 const DATE_LABELS = { clear: copy.stock.dateClear, today: copy.stock.dateToday, time: copy.stock.dateTime }
 
@@ -71,7 +70,7 @@ export function CountCreate({ me }: { me: Me }) {
       const created = await createCount(
         {
           kind,
-          counted_at: kind === 'opening' ? OPENING_COUNT_ISO : countedAt,
+          counted_at: countedAt,
           location_ids: selected,
           legal_entity_id: entityId,
           notes: notes.trim() || undefined,
@@ -116,28 +115,20 @@ export function CountCreate({ me }: { me: Me }) {
           ))}
         </div>
       </fieldset>
-      {kind === 'opening' ? (
-        <label className="grid gap-1">
-          <span className="text-label text-text-secondary">{copy.stock.cutoff}</span>
-          <Input value={formatDateTime(OPENING_COUNT_ISO)} disabled />
-          <span className="text-caption text-text-tertiary">{copy.stock.cutoffHint}</span>
-        </label>
-      ) : (
-        <label className="grid max-w-xs gap-1">
-          <span className="text-label text-text-secondary">{copy.stock.countedAt}</span>
-          <DatePicker
-            withTime
-            timeZone="Europe/Madrid"
-            locale="es"
-            labels={DATE_LABELS}
-            value={countedAt}
-            onChange={(next) => {
-              if (!next) return
-              setCountedAt(next.includes('T') ? madridInputToIso(next) : madridInputToIso(`${next}T12:00`))
-            }}
-          />
-        </label>
-      )}
+      <label className="grid max-w-xs gap-1">
+        <span className="text-label text-text-secondary">{copy.stock.countedAt}</span>
+        <DatePicker
+          withTime
+          timeZone="Europe/Madrid"
+          locale="es"
+          labels={DATE_LABELS}
+          value={countedAt}
+          onChange={(next) => {
+            if (!next) return
+            setCountedAt(next.includes('T') ? madridInputToIso(next) : madridInputToIso(`${next}T12:00`))
+          }}
+        />
+      </label>
       <label className="grid max-w-xs gap-1">
         <span className="text-label text-text-secondary">{copy.stock.entity}</span>
         <Select id="legal_entity_id" value={entityId} disabled={Boolean(preset)} onChange={(event) => setEntityId(event.target.value)}>

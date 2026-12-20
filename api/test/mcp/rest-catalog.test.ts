@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 
 import { entityId, seedWarehouse } from '../cellar-api/fixtures';
 import { createTestApp } from '../helpers';
+import { newId } from '../../src/core/ids';
+import { sql } from '../../src/core/db/sql';
 
 type TestApp = Awaited<ReturnType<typeof createTestApp>>;
 type Data = Record<string, unknown>;
@@ -157,6 +159,33 @@ describe('MCP de catálogo y stock sobre las rutas de la app', () => {
     const invalid = await tool('catalog_product_update_prepare', { id, changes: { sku: 'minúsculas' } });
     expect(invalid.error).toBe(true);
     expect(invalid.data.code).toBe('WC_VALIDATION');
+
+    const movedId = await newWineProduct('SINTM');
+    const entities = await t.writer.read<{ id: string }>(`SELECT id FROM core.legal_entity WHERE code = 'PO'`);
+    const locationId = newId();
+    const moveId = newId();
+    await t.writer.withWrite({ type: 'system', id: 'mcp-catalog', requestId: 'mcp-catalog' }, async (tx) => {
+      tx.write(sql`
+        INSERT INTO inventory.location (id, code, name, kind, controlling_entity_id)
+        VALUES (CAST(${locationId} AS UUID), 'MCPLOC', 'Bodega MCP', 'cellar', CAST(${String(entities[0]?.id)} AS UUID))
+      `);
+      tx.write(sql`
+        INSERT INTO inventory.stock_move (
+          id, occurred_at, move_type, location_id, owner_entity_id, product_id, product_state,
+          qty_units, volume_ml, mass_g, source_table, source_id, created_by
+        ) VALUES (
+          CAST(${moveId} AS UUID), now(), 'opening', CAST(${locationId} AS UUID), CAST(${String(entities[0]?.id)} AS UUID),
+          CAST(${movedId} AS UUID), 'packaged_labeled', 1, 750, 0, 'catalog.product', CAST(${movedId} AS UUID), 'mcp-catalog'
+        )
+      `);
+    });
+    const vintageEdit = await prepare('catalog_product_update', { id: movedId, changes: { vintage: 2024 } });
+    expect(vintageEdit.preview.warnings).toEqual([
+      'Este producto tiene movimientos. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV.',
+    ]);
+    const vintageSaved = await commit('catalog_product_update', vintageEdit.token);
+    expect(vintageSaved.vintage).toBe(2024);
+    expect((vintageSaved.warnings as string[] | undefined)?.[0]).toContain('movimientos');
 
     const weights = await write('catalog_format_update', { id: format.id, changes: { unit_gross_weight_g: 1300, unit_net_weight_g: 1250 } });
     expect(weights.unit_gross_weight_g).toBe(1300);

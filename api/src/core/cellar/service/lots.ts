@@ -41,7 +41,12 @@ export interface LotView {
   ancestors: LotNode[];
   descendants: LotNode[];
   positions: LotPosition[];
+  has_movements: boolean;
+  warnings: string[];
 }
+
+const LOT_MOVE_WARNING =
+  'Este lote tiene movimientos. El cambio queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV.';
 
 interface CompositionEdge {
   parent_lot_id: string;
@@ -137,24 +142,27 @@ export async function getLot(writer: Writer, request: Request, code: string): Pr
     ancestors,
     descendants,
     positions,
+    has_movements: await lotHasMovements(writer, id),
+    warnings: [],
   };
+}
+
+async function lotHasMovements(reader: { read: Writer['read'] }, id: string): Promise<boolean> {
+  const stock = await reader.read(sql`SELECT 1 AS hit FROM inventory.stock_move WHERE lot_id = CAST(${id} AS UUID) LIMIT 1`);
+  if (stock.length > 0) return true;
+  const fiscal = await reader.read(sql`SELECT 1 AS hit FROM inventory.fiscal_move WHERE lot_id = CAST(${id} AS UUID) LIMIT 1`);
+  return fiscal.length > 0;
 }
 
 export async function updateLot(writer: Writer, request: Request, code: string): Promise<LotView> {
   if (!LOT_CODE.test(code)) throw domainError('WC_NOT_FOUND');
   const body = await readJson(request);
-  const nextCode = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
-  if (!LOT_CODE.test(nextCode)) invalid({ code: 'Mayúsculas, números y . / -' });
-  const vintage = vintageOf(body.vintage);
-  const productId = body.product_id === undefined || body.product_id === null || body.product_id === ''
-    ? null
-    : optionalUuid(body.product_id, 'product_id');
   const user = actorFor(request, 'corrección de lote');
-  let saved = nextCode;
+  let warnings: string[] = [];
   const prepared = await writer.withWrite(user, async (tx) => {
     const rows = await tx.read<Record<string, unknown>>(sql`
       SELECT id::VARCHAR AS id, producer_entity_id::VARCHAR AS producer, code,
-             wine_id::VARCHAR AS wine_id, vintage
+             wine_id::VARCHAR AS wine_id, vintage, is_organic, notes
       FROM inventory.lot WHERE code = ${code}
     `);
     if (rows.length === 0) throw domainError('WC_NOT_FOUND');
@@ -165,17 +173,39 @@ export async function updateLot(writer: Writer, request: Request, code: string):
     if (!row) throw domainError('WC_NOT_FOUND');
     const id = textOf(row.id);
     const producer = textOf(row.producer);
-    let wineId: string | null = null;
-    if (productId) {
-      const products = await tx.read<{ wine_id: string | null; kind: string; active: boolean }>(sql`
-        SELECT wine_id::VARCHAR AS wine_id, kind, is_active AS active
-        FROM catalog.product WHERE id = CAST(${productId} AS UUID)
-      `);
-      const product = products[0];
-      if (!product || product.active !== true) invalid({ product_id: 'Ese producto no existe' });
-      if (product.kind !== 'wine') invalid({ product_id: 'El lote se asigna a un vino' });
-      if (!product.wine_id) invalid({ product_id: 'Ese producto no tiene vino' });
-      wineId = product.wine_id.toLowerCase();
+    const nextCode = body.code === undefined
+      ? textOf(row.code)
+      : (typeof body.code === 'string' ? body.code.trim().toUpperCase() : '');
+    if (!LOT_CODE.test(nextCode)) invalid({ code: 'Mayúsculas, números y . / -' });
+    const vintage = body.vintage === undefined
+      ? (row.vintage == null ? null : intOf(row.vintage))
+      : vintageOf(body.vintage);
+    const notes = body.notes === undefined
+      ? textOrNull(row.notes)
+      : (body.notes === null || body.notes === '' ? null : String(body.notes).trim());
+    if (notes && notes.length > 2000) invalid({ notes: 'Máximo 2000 caracteres' });
+    const organic = body.is_organic === undefined ? boolOf(row.is_organic) : boolOf(body.is_organic);
+    if (body.is_organic !== undefined && typeof body.is_organic !== 'boolean') {
+      invalid({ is_organic: 'Verdadero o falso' });
+    }
+    let wineId = textOrNull(row.wine_id);
+    let productId: string | null = null;
+    if (body.product_id !== undefined) {
+      productId = body.product_id === null || body.product_id === ''
+        ? null
+        : optionalUuid(body.product_id, 'product_id');
+      wineId = null;
+      if (productId) {
+        const products = await tx.read<{ wine_id: string | null; kind: string; active: boolean }>(sql`
+          SELECT wine_id::VARCHAR AS wine_id, kind, is_active AS active
+          FROM catalog.product WHERE id = CAST(${productId} AS UUID)
+        `);
+        const product = products[0];
+        if (!product || product.active !== true) invalid({ product_id: 'Ese producto no existe' });
+        if (product.kind !== 'wine') invalid({ product_id: 'El lote se asigna a un vino' });
+        if (!product.wine_id) invalid({ product_id: 'Ese producto no tiene vino' });
+        wineId = product.wine_id.toLowerCase();
+      }
     }
     if (nextCode !== textOf(row.code)) {
       const clash = await tx.read<{ id: string }>(sql`
@@ -189,28 +219,54 @@ export async function updateLot(writer: Writer, request: Request, code: string):
       code: textOf(row.code),
       vintage: row.vintage == null ? null : intOf(row.vintage),
       wine_id: textOrNull(row.wine_id),
+      is_organic: boolOf(row.is_organic),
+      notes: textOrNull(row.notes),
     };
-    const after = { code: nextCode, vintage, wine_id: wineId, product_id: productId };
+    const after = { code: nextCode, vintage, wine_id: wineId, product_id: productId, is_organic: organic, notes };
     const parked = await parkLot(tx, id);
-    return { id, before, after, parked };
+    const changed = before.code !== after.code
+      || before.vintage !== after.vintage
+      || before.wine_id !== after.wine_id
+      || before.is_organic !== after.is_organic
+      || before.notes !== after.notes;
+    if (changed && (parked.stock.length > 0 || parked.fiscal.length > 0)) warnings = [LOT_MOVE_WARNING];
+    return { id, before, after, parked, nextCode, vintage, wineId, organic, notes };
   });
   try {
     await writer.withWrite(user, async (tx) => {
       auditUpdate(tx, 'inventory.lot', prepared.id, prepared.before, prepared.after, sql`
         UPDATE inventory.lot SET
-          code = ${nextCode},
-          vintage = ${vintage},
-          wine_id = CASE WHEN ${prepared.after.wine_id} IS NULL THEN NULL ELSE CAST(${prepared.after.wine_id} AS UUID) END
+          code = ${prepared.nextCode},
+          vintage = ${prepared.vintage},
+          wine_id = CASE WHEN ${prepared.wineId} IS NULL THEN NULL ELSE CAST(${prepared.wineId} AS UUID) END,
+          is_organic = ${prepared.organic},
+          notes = ${prepared.notes}
         WHERE id = CAST(${prepared.id} AS UUID)
       `);
+      await syncLotOverlayWine(tx, prepared.id, prepared.wineId);
       restoreLot(tx, prepared.id, prepared.parked);
     });
   } catch (error) {
     await writer.withWrite(user, async (tx) => restoreLot(tx, prepared.id, prepared.parked));
     throw error;
   }
-  saved = nextCode;
-  return getLot(writer, request, saved);
+  const lot = await getLot(writer, request, prepared.nextCode);
+  lot.warnings = warnings;
+  return lot;
+}
+
+async function syncLotOverlayWine(
+  tx: { read: Writer['read']; write: (sql: string) => void },
+  id: string,
+  wineId: string | null,
+): Promise<void> {
+  const overlay = await tx.read(sql`SELECT lot_id FROM inventory.lot_overlay WHERE lot_id = CAST(${id} AS UUID)`);
+  if (overlay.length === 0) return;
+  tx.write(sql`
+    UPDATE inventory.lot_overlay
+    SET wine_id = CASE WHEN ${wineId} IS NULL THEN NULL ELSE CAST(${wineId} AS UUID) END
+    WHERE lot_id = CAST(${id} AS UUID)
+  `);
 }
 
 type ParkedLot = {

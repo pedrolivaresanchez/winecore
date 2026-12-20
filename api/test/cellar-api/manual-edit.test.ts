@@ -74,6 +74,13 @@ describe('corrección manual', () => {
       expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
       expect(renamed.body.vintage).toBe(2024);
       expect(renamed.body.code).toBe('202324');
+      expect(renamed.body.has_movements).toBe(true);
+      expect((renamed.body.warnings as string[] | undefined)?.[0]).toContain('movimientos');
+      const lotAudit = await ctx.writer.read<{ n: string }>(sql`
+        SELECT count(*)::VARCHAR AS n FROM audit.audit_log
+        WHERE table_name = 'inventory.lot' AND row_id = ${lotId} AND action = 'UPDATE'
+      `);
+      expect(Number(lotAudit[0]?.n)).toBeGreaterThan(0);
 
       const corrected = await call(ctx, 'PATCH', `/v1/stock/bottled-placements/${placement}`, {
         product_id: productId,

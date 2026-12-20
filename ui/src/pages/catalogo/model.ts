@@ -82,6 +82,7 @@ export type Product = {
   created_at: string;
   updated_at: string;
   has_movements?: boolean;
+  warnings?: string[];
   gtin_is_current?: boolean;
   on_hand_qty?: string | null;
   is_organic?: boolean;

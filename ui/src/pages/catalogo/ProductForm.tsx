@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom'
 import { Field } from '@/components/Field'
 import { fieldAria } from '@/lib/field'
-import { Checkbox, InfoTip, Input, Select, Textarea } from '@/ui'
+import { copy } from '@/i18n'
+import { Alert, Checkbox, Input, Select, Textarea } from '@/ui'
 import {
   CATEGORY_OPTIONS,
   COLOR_OPTIONS,
@@ -23,7 +24,7 @@ export function ProductForm({
   errors,
   wines,
   formats,
-  locked = false,
+  hasMovements = false,
   disabled,
   section,
   duplicate,
@@ -33,7 +34,7 @@ export function ProductForm({
   errors: Record<string, string>
   wines: Wine[]
   formats: Format[]
-  locked?: boolean
+  hasMovements?: boolean
   disabled?: boolean
   section: 'create' | 'general' | 'fiscal' | 'edi'
   duplicate?: { id: string; name: string } | null
@@ -73,7 +74,7 @@ export function ProductForm({
               id="kind"
               className="w-full"
               value={value.kind}
-              disabled={disabled || locked}
+              disabled={disabled}
               onChange={(event) => setKind(event.target.value as ProductKind)}
             >
               {KIND_OPTIONS.map((kind) => (
@@ -83,13 +84,11 @@ export function ProductForm({
               ))}
             </Select>
           </Field>
-          {locked ? (
-            <p className="flex items-center gap-1 text-label text-text-secondary">
-              Identidad bloqueada
-              <InfoTip label="Identidad bloqueada">
-                Este producto ya tiene movimientos. El vino, la añada y el formato no se pueden cambiar.
-              </InfoTip>
-            </p>
+          {hasMovements ? (
+            <Alert tone="warning">
+              <span className="text-label">{copy.catalog.identityMoves}</span>
+              <span className="mt-1 block text-caption text-text-secondary">{copy.catalog.identityMovesHint}</span>
+            </Alert>
           ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field id="sku" label="SKU" error={errors.sku}>
@@ -128,7 +127,7 @@ export function ProductForm({
                   {...fieldAria('wine_id', errors.wine_id)}
                   className="w-full"
                   value={value.wine_id}
-                  disabled={disabled || locked}
+                  disabled={disabled}
                   onChange={(event) => set('wine_id', event.target.value)}
                 >
                   <option value="">Elige un vino</option>
@@ -145,7 +144,7 @@ export function ProductForm({
                   invalid={Boolean(errors.vintage)}
                   inputMode="numeric"
                   value={value.vintage}
-                  disabled={disabled || locked}
+                  disabled={disabled}
                   placeholder="2025"
                   onChange={(event) => set('vintage', event.target.value)}
                 />
@@ -158,7 +157,7 @@ export function ProductForm({
                 {...fieldAria('format_id', errors.format_id)}
                 className="w-full"
                 value={value.format_id}
-                disabled={disabled || locked}
+                disabled={disabled}
                 onChange={(event) => set('format_id', event.target.value)}
               >
                 <option value="">Elige un formato</option>

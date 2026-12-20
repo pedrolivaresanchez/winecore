@@ -315,7 +315,7 @@ describe('catálogo HTTP', () => {
     expect(still).toHaveLength(1);
   });
 
-  it('bloquea vino, añada y formato si hay movimientos', async () => {
+  it('permite corregir vino, añada y formato si hay movimientos, con aviso y auditoría', async () => {
     const wine = await call('/v1/wines', {
       method: 'POST',
       body: JSON.stringify({ code: code('W'), name: 'Blanco Ejemplo', color: 'white' }),
@@ -357,16 +357,25 @@ describe('catálogo HTTP', () => {
         CAST(${productId} AS UUID), 'goods', 1, 0, 0, 'catalog.product', CAST(${productId} AS UUID), 'test'
       )
     `);
-    const locked = await call(`/v1/products/${productId}`, {
+    const detail = await call(`/v1/products/${productId}`);
+    expect(detail.json?.has_movements).toBe(true);
+    const corrected = await call(`/v1/products/${productId}`, {
       method: 'PATCH',
       headers: { 'if-match': String(product.json?.updated_at) },
-      body: JSON.stringify({ wine_id: other.json?.id }),
+      body: JSON.stringify({ wine_id: other.json?.id, vintage: 2024 }),
     });
-    expect(locked.status).toBe(422);
-    expect((locked.json?.fields as Record<string, string>).wine_id).toContain('movimientos');
+    expect(corrected.status).toBe(200);
+    expect(corrected.json?.wine_id).toBe(other.json?.id);
+    expect(corrected.json?.vintage).toBe(2024);
+    expect((corrected.json?.warnings as string[] | undefined)?.[0]).toContain('movimientos');
+    const audit = await ctx.writer.read<{ n: string }>(sql`
+      SELECT count(*)::VARCHAR AS n FROM audit.audit_log
+      WHERE table_name = 'catalog.product' AND row_id = ${productId} AND action = 'UPDATE'
+    `);
+    expect(Number(audit[0]?.n)).toBeGreaterThan(0);
     const off = await call(`/v1/products/${productId}`, {
       method: 'PATCH',
-      headers: { 'if-match': String(product.json?.updated_at) },
+      headers: { 'if-match': String(corrected.json?.updated_at) },
       body: JSON.stringify({ is_active: false }),
     });
     expect(off.status).toBe(200);
@@ -424,13 +433,14 @@ describe('catálogo HTTP', () => {
     });
     expect(filled.status).toBe(200);
     expect(filled.json?.format_id).toBe(format.json?.id);
-    const locked = await call(`/v1/products/${productId}`, {
+    const changed = await call(`/v1/products/${productId}`, {
       method: 'PATCH',
       headers: { 'if-match': String(filled.json?.updated_at) },
       body: JSON.stringify({ format_id: otherFormat.json?.id }),
     });
-    expect(locked.status).toBe(422);
-    expect((locked.json?.fields as Record<string, string>).format_id).toContain('movimientos');
+    expect(changed.status).toBe(200);
+    expect(changed.json?.format_id).toBe(otherFormat.json?.id);
+    expect((changed.json?.warnings as string[] | undefined)?.[0]).toContain('movimientos');
   });
 
   it('pagina vinos con cursor y total', async () => {

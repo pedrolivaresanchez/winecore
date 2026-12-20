@@ -15,7 +15,7 @@ import { allows } from '@/lib/permissions'
 import { cn } from '@/lib/cn'
 import { texturePrimary } from '@/ui/button'
 import type { Me } from '@/lib/types'
-import { Alert, Badge, Button, EmptyState, Input, Select, Skeleton } from '@/ui'
+import { Alert, Badge, Button, Checkbox, EmptyState, Input, Select, Skeleton } from '@/ui'
 import { ReadingColumn, RecordBar, SectionTabs } from '@/pages/bodega/chrome'
 import { DisenoTab } from '@/pages/lote-diseno/DisenoTab'
 import { lotKindLabel, lotStatusLabel, moveLabel } from '@/pages/bodega/labels'
@@ -54,6 +54,8 @@ function LotCorrection({
 }) {
   const [code, setCode] = useState(lot.code)
   const [vintage, setVintage] = useState(lot.vintage == null ? '' : String(lot.vintage))
+  const [notes, setNotes] = useState(lot.notes ?? '')
+  const [organic, setOrganic] = useState(lot.is_organic)
   const [productId, setProductId] = useState('')
   const [ready, setReady] = useState(false)
   useEffect(() => {
@@ -65,6 +67,7 @@ function LotCorrection({
     setReady(true)
   }, [products, lot.wine_id, lot.vintage, ready])
   const [error, setError] = useState<string | null>(null)
+  const [warning, setWarning] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   return (
     <form
@@ -73,6 +76,7 @@ function LotCorrection({
         event.preventDefault()
         setSaving(true)
         setError(null)
+        setWarning(null)
         const year = vintage.trim()
         api<Lot>(`/v1/lots/${encodeURIComponent(lot.code)}`, {
           method: 'PATCH',
@@ -81,13 +85,24 @@ function LotCorrection({
             code,
             vintage: year === '' ? null : Number(year),
             product_id: productId || null,
+            notes: notes.trim() || null,
+            is_organic: organic,
           }),
-        }).then((saved) => onSaved(saved.code)).catch((reason: unknown) => {
+        }).then((saved) => {
+          setWarning(saved.warnings?.[0] ?? null)
+          onSaved(saved.code)
+        }).catch((reason: unknown) => {
           setError(reason instanceof ApiError ? reason.message : 'No se ha podido guardar')
         }).finally(() => setSaving(false))
       }}
     >
       <h2 className="text-label font-medium text-ink-900">Corregir lote</h2>
+      {lot.has_movements ? (
+        <Alert tone="warning">
+          <span className="text-label">{copy.cellar.lotMoves}</span>
+          <span className="mt-1 block text-caption text-text-secondary">{copy.cellar.lotMovesHint}</span>
+        </Alert>
+      ) : null}
       <Field id="lot-code" label="Código">
         <Input id="lot-code" value={code} autoCapitalize="characters" onChange={(event) => setCode(event.target.value.toUpperCase())} />
       </Field>
@@ -102,6 +117,11 @@ function LotCorrection({
           ))}
         </Select>
       </Field>
+      <Field id="lot-notes" label="Notas">
+        <Input id="lot-notes" value={notes} onChange={(event) => setNotes(event.target.value)} />
+      </Field>
+      <Checkbox label="Ecológico" checked={organic} onChange={setOrganic} />
+      {warning ? <Alert tone="warning">{warning}</Alert> : null}
       {error ? <Alert tone="danger">{error}</Alert> : null}
       <div>
         <Button type="submit" size="sm" loading={saving} disabled={!ready}>Guardar</Button>

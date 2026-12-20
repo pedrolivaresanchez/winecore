@@ -31,7 +31,7 @@
 | Aprobar ficha de etiqueta | `catalog.write` | Estado `approved` | Comprobaciones de etiquetado sin errores |
 
 ## Estados
-Producto con movimientos: vino, añada y formato bloqueados (se crea otro producto).
+Producto con movimientos: vino, añada y formato se pueden corregir. El cambio queda en el historial y la ficha avisa, sin bloquear, de que puede hacer falta conciliar el libro interno con SILICIE y SISV.
 
 ## Móvil
 Solo lectura con existencias y GTIN.

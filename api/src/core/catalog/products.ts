@@ -75,6 +75,17 @@ export interface Product {
   created_at: string;
   updated_at: string;
   is_gtin_current: boolean;
+  has_movements: boolean;
+  warnings: string[];
+}
+
+const IDENTITY_MOVE_WARNING =
+  'Este producto tiene movimientos. El cambio de vino, añada o formato queda en el historial; revisa si hay que conciliar el libro interno con SILICIE y SISV.';
+
+function identityChanged(current: Product, state: ProductState): boolean {
+  return state.wine_id !== current.wine_id
+    || state.vintage !== current.vintage
+    || state.format_id !== current.format_id;
 }
 
 interface ProductState {
@@ -211,7 +222,16 @@ export async function getProduct(writer: Writer, id: string): Promise<Product> {
   `);
   const row = rows[0];
   if (!row) throw domainError('WC_NOT_FOUND');
-  return toProduct(row);
+  const product = toProduct(row);
+  product.has_movements = await productHasMovements(writer, id);
+  return product;
+}
+
+async function productHasMovements(reader: { read: Writer['read'] }, id: string): Promise<boolean> {
+  const moves = await reader.read(sql`
+    SELECT 1 AS hit FROM inventory.stock_move WHERE product_id = CAST(${id} AS UUID) LIMIT 1
+  `);
+  return moves.length > 0;
 }
 
 export async function createProduct(writer: Writer, actor: Actor, body: unknown): Promise<Product> {
@@ -250,14 +270,18 @@ export async function updateProduct(
   const state = parseProduct(input, current, errors);
   errors.fail();
   const now = new Date();
+  let warnings: string[] = [];
   try {
     await writer.withWrite(actor, async (tx) => {
-      await assertIdentityLock(tx, id, current, state, errors);
       await assertRefs(tx, state, current, errors);
       errors.fail();
       await assertUnique(tx, id, state, current);
       await assertSku(tx, id, state.sku, current.sku);
       updateProductRow(tx, id, state, current, now);
+      await syncProductOverlayWine(tx, id, state.wine_id);
+      if (identityChanged(current, state) && await productHasMovements(tx, id)) {
+        warnings = [IDENTITY_MOVE_WARNING];
+      }
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -266,7 +290,21 @@ export async function updateProduct(
     }
     throw error;
   }
-  return getProduct(writer, id);
+  const saved = await getProduct(writer, id);
+  saved.warnings = warnings;
+  return saved;
+}
+
+async function syncProductOverlayWine(tx: Tx, id: string, wineId: string | null): Promise<void> {
+  const overlay = await tx.read<{ wine_id: string | null }>(sql`
+    SELECT wine_id::VARCHAR AS wine_id FROM catalog.product_overlay WHERE product_id = CAST(${id} AS UUID)
+  `);
+  if (overlay.length === 0) return;
+  tx.write(sql`
+    UPDATE catalog.product_overlay
+    SET wine_id = CASE WHEN ${wineId} IS NULL THEN NULL ELSE CAST(${wineId} AS UUID) END
+    WHERE product_id = CAST(${id} AS UUID)
+  `);
 }
 
 export async function markGtinCurrent(writer: Writer, actor: Actor, id: string, body: unknown) {
@@ -530,27 +568,6 @@ async function assertSku(tx: Tx, id: string, sku: string, previous: string): Pro
   if (rows.length > 0) throw domainError('WC_VALIDATION', { sku: 'Ya existe' });
 }
 
-async function assertIdentityLock(
-  tx: Tx,
-  id: string,
-  current: Product,
-  state: ProductState,
-  errors: FieldBag,
-): Promise<void> {
-  const changed = state.wine_id !== current.wine_id
-    || state.vintage !== current.vintage
-    || (state.format_id !== current.format_id && current.format_id != null);
-  if (!changed) return;
-  const rows = await tx.read(sql`
-    SELECT 1 AS hit FROM inventory.stock_move WHERE product_id = CAST(${id} AS UUID) LIMIT 1
-  `);
-  if (rows.length === 0) return;
-  const message = 'El producto tiene movimientos; el vino, la añada y el formato están bloqueados';
-  if (state.wine_id !== current.wine_id) errors.add('wine_id', message);
-  if (state.vintage !== current.vintage) errors.add('vintage', message);
-  if (state.format_id !== current.format_id) errors.add('format_id', message);
-}
-
 function insertProduct(tx: Tx, id: string, state: ProductState, now: Date): void {
   tx.write(sql`
     INSERT INTO catalog.product (
@@ -790,6 +807,8 @@ function toProduct(row: Record<string, unknown>): Product {
     created_at: asString(row.created_at),
     updated_at: asString(row.updated_at),
     is_gtin_current: asBool(row.is_gtin_current),
+    has_movements: false,
+    warnings: [],
   };
 }
 

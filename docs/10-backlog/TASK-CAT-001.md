@@ -17,7 +17,7 @@ API y pantallas de vinos, formatos y productos (sin la pestaña de etiqueta), co
 
 ## Criterios de aceptación
 - Producto vino exige vino, añada y formato; único por la combinación.
-- Con movimientos, vino/añada/formato quedan bloqueados.
+- Con movimientos, vino/añada/formato se pueden corregir; el cambio se audita y se avisa sin bloquear.
 
 ## Tests requeridos
 Unitario del dígito de control GS1; integración de unicidad y bloqueo; E2E del alta.

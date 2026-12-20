@@ -151,8 +151,8 @@ function Loaded({
     setSaving(true)
     setStale(false)
     try {
-      await updateProduct(product.id, value, product.updated_at)
-      toast('Cambios guardados')
+      const saved = await updateProduct(product.id, value, product.updated_at)
+      toast(saved.warnings?.[0] ?? 'Cambios guardados')
       setEditing(false)
       onReload()
     } catch (error: unknown) {
@@ -298,7 +298,7 @@ function Loaded({
                   errors={errors}
                   wines={wines}
                   formats={formats}
-                  locked={Boolean(product.has_movements)}
+                  hasMovements={Boolean(product.has_movements)}
                   disabled={saving}
                   duplicate={duplicate}
                 />
