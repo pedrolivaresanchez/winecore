@@ -9,7 +9,7 @@
 | Patrón | Índice |
 
 ## Componentes
-`DataTable` con selección múltiple; filtros en pills (entidad, estado, serie, cliente, canal, periodo, cobro, Verifactu); `StatusPill` doble (documento y Verifactu); barra de acciones de selección.
+`DataTable` con selección múltiple; filtros en pills (entidad, estado, serie, cliente, canal, periodo, cobro, Verifactu); selector de año (por defecto el año en curso, con años anteriores y «Todos los años»); `StatusPill` doble (documento y Verifactu); barra de acciones de selección. Los totales del pie siguen el año y el resto de filtros activos.
 
 ## Datos (API)
 - `GET /api/v1/invoices?entity=&status=&series=&customer_id=&from=&to=&payment_status=&verifactu_status=&cursor=`.

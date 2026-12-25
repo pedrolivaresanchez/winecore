@@ -123,7 +123,7 @@ function HoldedHome({ data, attention }: { data: LegacyOverview; attention: Reac
             key={`year-${code}`}
             label={fill(copy.panel.salesCompany, { year: String(data.year), company: companyLabel(code) })}
             value={data.kpis.sales_this_year[code]}
-            href={`/facturas?entity=${code}`}
+            href={`/facturas?entity=${code}&year=${data.year}`}
             count={data.kpis.issued_count[code]}
             countLabel={issuedLabel}
             empty={copy.panel.noneYear}
@@ -135,7 +135,7 @@ function HoldedHome({ data, attention }: { data: LegacyOverview; attention: Reac
             key={`last-${code}`}
             label={fill(copy.panel.salesCompany, { year: String(lastYear), company: companyLabel(code) })}
             value={data.kpis.sales_last_year[code]}
-            href={`/facturas?entity=${code}`}
+            href={`/facturas?entity=${code}&year=${lastYear}`}
             empty={copy.panel.noneYear}
           />
         ))}
@@ -187,7 +187,7 @@ function HoldedHome({ data, attention }: { data: LegacyOverview; attention: Reac
           <CardList empty={invoices.length === 0 ? copy.panel.noneInvoices : null}>
             {invoices.map((invoice) => (
               <li key={invoice.id}>
-                <Link to={`/facturas?q=${encodeURIComponent(invoice.number)}`} className={ROW_LINK}>
+                <Link to={`/facturas?q=${encodeURIComponent(invoice.number)}&year=all`} className={ROW_LINK}>
                   <RowBody
                     title={invoice.counterparty_name}
                     detail={`${companyLabel(invoice.entity_code === 'CVPO' ? 'CVPO' : 'PO')} · ${invoice.number} · ${formatDate(invoice.issue_date)} · ${invoice.status_holded}`}

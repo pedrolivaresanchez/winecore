@@ -3655,6 +3655,7 @@
     "winecore": "WineCore",
     "year": "Año",
     "allYears": "Todos los años",
+    "allYearsShort": "Todos",
     "periodTotal": "Total del periodo {total}",
     "searchNotes": "Buscar número, cliente o referencia",
     "holdedTip": "Histórico importado de Holded. No pasa por Verifactu.",

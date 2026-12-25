@@ -100,7 +100,7 @@ export function salesHref(kind: 'quote' | 'order' | 'delivery', doc: OverviewSal
 
 /** Holded payments only carry invoice numbers: the invoice list filtered by number is where they are read. */
 export function paymentHref(number: string | null): string | null {
-  return number ? `/facturas?q=${encodeURIComponent(number)}` : null
+  return number ? `/facturas?q=${encodeURIComponent(number)}&year=all` : null
 }
 
 export const INVOICE_STATE: Record<InvoiceState, { label: string; tone: BadgeTone }> = {

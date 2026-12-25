@@ -220,7 +220,7 @@ export function InvoicesTab({ overview, contactId, newInvoice }: { overview: Ove
             }
             action={
               <Link
-                to={`/facturas?customer=${contactId}`}
+                to={`/facturas?customer=${contactId}&year=all`}
                 className="rounded-md px-1.5 py-1 text-caption max-sm:py-3.5 text-text-tertiary outline-none hover:bg-fill-hover hover:text-ink-900 focus-visible:shadow-(--shadow-focus)"
               >
                 {copy.contactRecord.inInvoices}
