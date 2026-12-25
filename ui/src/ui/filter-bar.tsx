@@ -58,7 +58,7 @@ export function isFilterActive(value: FilterValue): boolean {
 }
 
 export type FilterBarProps = {
-  search?: { value: string; onChange: (value: string) => void; placeholder?: string; id?: string }
+  search?: { value: string; onChange: (value: string) => void; placeholder?: string; id?: string; className?: string }
   filters?: FilterDef[]
   values?: FilterValues
   onChange?: (id: string, value: FilterValue) => void
@@ -79,6 +79,11 @@ export type FilterBarProps = {
    * chip — a book switch, the instant a balance is read at.
    */
   controls?: ReactNode
+  /**
+   * After the search, scrolling with the chips: a control that should not sit in front of
+   * the search on a narrow strip, such as Exportar on a phone.
+   */
+  afterSearch?: ReactNode
   /** After the chips: Columnas, the view's own controls. */
   trailing?: ReactNode
   className?: string
@@ -109,6 +114,7 @@ function FilterRow({
   grid,
   leading,
   controls,
+  afterSearch,
   trailing,
   className,
 }: Omit<FilterBarProps, 'selection'>) {
@@ -160,7 +166,7 @@ function FilterRow({
             value={search.value}
             placeholder={search.placeholder ?? labels.search}
             aria-label={search.placeholder ?? labels.search}
-            className="w-40 sm:w-56"
+            className={cn('w-40 sm:w-56', search.className)}
             prefix={<Search className="size-3.5" strokeWidth={iconStroke} />}
             onChange={(event) => search.onChange(event.target.value)}
             onKeyDown={(event) => {
@@ -171,6 +177,7 @@ function FilterRow({
             }}
           />
         ) : null}
+        {afterSearch}
         {visible.map((def, index) => {
           const quickRow = (def.kind === 'single' || def.kind === 'multi') && def.display === 'chips'
           const divide = quickRow && index < visible.length - 1

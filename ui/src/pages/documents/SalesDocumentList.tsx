@@ -158,6 +158,49 @@ function madridYear(now = new Date()): string {
   return parts.find((part) => part.type === 'year')?.value ?? '2026'
 }
 
+/** Facturas, presupuestos y albaranes abren en el año en curso; `year=all` enseña el histórico. */
+function yearScoped(book: Book): boolean {
+  return book === 'invoice' || book === 'quote' || book === 'delivery_note'
+}
+
+function periodYearOf(scoped: boolean, explicitRange: boolean, yearParam: string | null): string {
+  if (!scoped || explicitRange) return ''
+  if (yearParam === 'all') return ''
+  if (yearParam && /^\d{4}$/.test(yearParam)) return yearParam
+  return madridYear()
+}
+
+function yearChoices(selected: string): string[] {
+  const current = Number(madridYear())
+  const years = [0, 1, 2, 3].map((offset) => String(current - offset))
+  if (/^\d{4}$/.test(selected) && !years.includes(selected)) years.push(selected)
+  return years
+}
+
+function YearSelect({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <Select
+      size="sm"
+      className={cn('shrink-0', value === 'all' ? 'w-[5.5rem] md:w-[8.75rem]' : value === 'range' ? 'w-[4.75rem] md:w-[8.75rem]' : 'w-[4.75rem]')}
+      aria-label={copy.salesDocs.year}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      {value === 'range' ? <option value="range">{copy.salesDocs.date}</option> : null}
+      {yearChoices(value).map((year) => (
+        <option key={year} value={year}>{year}</option>
+      ))}
+      <option value="all">{copy.salesDocs.allYearsShort}</option>
+    </Select>
+  )
+}
+
 function monthRange(): { from: string; to: string } {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit' }).formatToParts(new Date())
   const year = parts.find((part) => part.type === 'year')?.value ?? '2026'
@@ -211,13 +254,8 @@ export function SalesDocumentList({ me, kind, direction = 'sale' }: { me: Me; ki
   const to = params.get('to') ?? ''
   const yearParam = params.get('year')
   const explicitRange = Boolean(from || to)
-  const periodYear = (kind === 'quote' || kind === 'delivery_note') && !explicitRange
-    ? yearParam === 'all'
-      ? ''
-      : yearParam && /^\d{4}$/.test(yearParam)
-        ? yearParam
-        : madridYear()
-    : ''
+  const scopedYear = yearScoped(book)
+  const periodYear = periodYearOf(scopedYear, explicitRange, yearParam)
   const customer = params.get('customer') ?? ''
   const verifactu = tracked ? verifactuOf(params.get('verifactu')) : ''
   const cellarRaw = params.get('cellar') ?? ''
@@ -758,7 +796,23 @@ export function SalesDocumentList({ me, kind, direction = 'sale' }: { me: Me; ki
 
   if (!canRead(me, book)) return <NoPermission />
 
-  const filtersActive = Boolean(debounced || statuses.length || entity || origin || from || to || yearParam || customer || verifactu || delivery || cellar)
+  const filtersActive = Boolean(debounced || statuses.length || entity || origin || from || to || (scopedYear && yearParam) || customer || verifactu || delivery || cellar)
+  const yearSelectValue = explicitRange ? 'range' : cellar ? cellar.slice(0, 4) : periodYear || 'all'
+  const yearSelect = scopedYear ? (
+    <YearSelect
+      value={yearSelectValue}
+      onChange={(value) => {
+        update((next) => {
+          next.delete('from')
+          next.delete('to')
+          next.delete('cellar')
+          if (value === 'all') next.set('year', 'all')
+          else next.delete('year')
+          if (value !== 'all' && value !== madridYear()) next.set('year', value)
+        })
+      }}
+    />
+  ) : null
   const loadingFirst = loading && !data
   const screen = screenOf(book, loadingFirst ? 'loading' : items.length === 0 && !filtersActive ? 'empty' : 'list')
 
@@ -810,46 +864,32 @@ export function SalesDocumentList({ me, kind, direction = 'sale' }: { me: Me; ki
           book === 'quote' || book === 'delivery_note' ? (
             <span className="flex items-center gap-1.5">
               <SalesSwitch current={salesDoc} />
-              {book === 'quote' || book === 'delivery_note' ? (
-                <Select
-                  size="sm"
-                  className="w-[4.75rem] shrink-0"
-                  aria-label={copy.salesDocs.year}
-                  value={explicitRange ? 'range' : periodYear || 'all'}
-                  onChange={(event) => {
-                    const value = event.target.value
-                    update((next) => {
-                      next.delete('from')
-                      next.delete('to')
-                      if (value === 'all') next.set('year', 'all')
-                      else next.delete('year')
-                      if (value !== 'all' && value !== madridYear()) next.set('year', value)
-                    })
-                  }}
-                >
-                  {explicitRange ? <option value="range">{copy.salesDocs.date}</option> : null}
-                  {[0, 1, 2, 3].map((offset) => {
-                    const value = String(Number(madridYear()) - offset)
-                    return <option key={value} value={value}>{value}</option>
-                  })}
-                  <option value="all">{copy.salesDocs.allYears}</option>
-                </Select>
-              ) : null}
+              {yearSelect}
             </span>
-          ) : undefined
+          ) : yearSelect
         }
         search={{
           id: `buscar-${copy.salesDocs.files[book]}`,
           value: q,
           onChange: setQ,
           placeholder: book === 'purchase' ? copy.salesDocs.searchSupplier : book === 'delivery_note' ? copy.salesDocs.searchNotes : copy.salesDocs.search,
+          className: book === 'invoice' ? 'sm:w-44' : undefined,
         }}
         filters={filters}
         values={values}
         onChange={setFilter}
         onClear={clearFilters}
         grid={desktop ? gridFilters : undefined}
-        controls={<ExportMenu className="md:hidden" busy={listExporting} onExport={(format) => void exportList(format)} />}
+        controls={
+          !desktop && book === 'invoice' ? undefined : (
+            <ExportMenu className="md:hidden" busy={listExporting} onExport={(format) => void exportList(format)} />
+          )
+        }
+        afterSearch={
+          !desktop && book === 'invoice' ? (
+            <ExportMenu busy={listExporting} onExport={(format) => void exportList(format)} />
+          ) : undefined
+        }
         selection={{
           count: picked.size,
           pageCount: items.length,
